@@ -173,15 +173,19 @@ npm start
 
 ## Deployment
 
-The app runs on [Vercel](https://vercel.com); PostgreSQL runs on a Coolify server.
+Both the app and PostgreSQL run on Coolify (`https://danhgiaquy.innojsc.com`),
+project **inno-department-evaluation**:
 
-1. **Coolify** → New Resource → Database → PostgreSQL 17. Set a strong password,
-   enable **Make it publicly available** (pick a public port) and enable **SSL**.
-   Allow that port in the server firewall (ideally only from Vercel / trusted IPs).
-2. Copy the *Public URL* and append `?sslmode=require`, e.g.
-   `postgres://postgres:<pw>@<server-ip>:<port>/postgres?sslmode=require`.
-3. **Vercel** → Project → Settings → Environment Variables: set `DATABASE_URL`
-   (and remove the old `NEXT_PUBLIC_SUPABASE_*` / `SUPABASE_SERVICE_ROLE_KEY`). Redeploy.
+- **inno-evaluation-db** — PostgreSQL 17, SSL on. The server firewall blocks
+  container ports from the internet, so the DB is only reachable from the
+  Coolify network (and via SSH on the server).
+- **inno-department-evaluation** — built from the `Dockerfile` (Next.js
+  `standalone` output, port 3000, healthcheck `GET /login` on `127.0.0.1`).
+  Env vars: `DATABASE_URL` (Coolify *internal* URL), `AUTH_SECRET`, `AUTH_URL`,
+  `AUTH_TRUST_HOST=true`, `SMTP_*` (Gmail SMTP + App Password), optional `GOOGLE_*`
+  and `NEXT_PUBLIC_COMPANY_LOGO_URL` (build-time).
+
+Redeploy from the Coolify UI after pushing to the tracked branch.
 
 #### Migrating data from a Supabase backup
 
@@ -190,11 +194,11 @@ Supabase-internal schemas. Extract only the app's `public` schema and data:
 
 ```bash
 node scripts/extract-supabase-dump.mjs db_cluster-XX.backup.gz db-restore/restore.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db-restore/restore.sql
+# copy restore.sql to the server, then restore into the empty Coolify database:
+docker exec -i <db-container> psql -U inno -d inno_evaluation -v ON_ERROR_STOP=1 < restore.sql
 ```
 
-(`db-restore/` is git-ignored because it contains real data.) Without a local
-`psql`, use Docker: `docker run --rm -i postgres:17 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 < db-restore/restore.sql`.
+(`db-restore/` is git-ignored because it contains real data.)
 
 ---
 
