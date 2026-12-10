@@ -1,6 +1,37 @@
 import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
-import { createServiceClient } from '@/lib/supabase/server'
+import type { ParameterOrJSON } from 'postgres'
+import { sql, errorMessage } from '@/lib/db'
+
+// Writable columns of public.criteria (unknown keys in the request body are ignored)
+const CRITERIA_COLUMNS = [
+  'id', 'period_id', 'code', 'name', 'weight', 'input_type', 'auto_source',
+  'auto_config', 'display_order', 'notes', 'region',
+] as const
+
+type CriteriaInput = Record<string, unknown>
+type CriteriaRow = Record<string, ParameterOrJSON<string | number>>
+
+// Keep only known columns that are present in the payload (absent keys fall back
+// to column defaults, like PostgREST did). jsonb values are wrapped explicitly.
+function pickCriteriaFields(input: CriteriaInput): CriteriaRow {
+  const row: CriteriaRow = {}
+  for (const col of CRITERIA_COLUMNS) {
+    if (!(col in input) || input[col] === undefined) continue
+    const value = input[col]
+    row[col] = (col === 'auto_config' && value !== null ? sql.json(value as never) : value) as ParameterOrJSON<string | number>
+  }
+  return row
+}
+
+async function insertCriteria(input: CriteriaInput, tx: typeof sql = sql) {
+  const row = pickCriteriaFields(input)
+  const cols = Object.keys(row)
+  const [inserted] = cols.length
+    ? await tx`insert into criteria ${tx(row, cols)} returning *`
+    : await tx`insert into criteria default values returning *`
+  return inserted
+}
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url)
@@ -8,13 +39,17 @@ export async function GET(req: Request) {
   const region   = searchParams.get('region')
   if (!periodId) return NextResponse.json({ error: 'Missing periodId' }, { status: 400 })
 
-  const supabase = createServiceClient()
-  let query = supabase.from('criteria').select('*').eq('period_id', periodId)
-  if (region) query = query.eq('region', region) as typeof query
-  const { data, error } = await query.order('display_order')
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json(data)
+  try {
+    const data = await sql`
+      select * from criteria
+      where period_id = ${periodId}
+      ${region ? sql`and region = ${region}` : sql``}
+      order by display_order
+    `
+    return NextResponse.json(data)
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 }
 
 export async function POST(req: Request) {
@@ -24,22 +59,24 @@ export async function POST(req: Request) {
   }
 
   const body = await req.json()
-  const supabase = createServiceClient()
 
-  if (Array.isArray(body)) {
-    const { data, error } = await supabase.from('criteria').insert(body).select()
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  try {
+    if (Array.isArray(body)) {
+      const data = await sql.begin(async (tx) => {
+        const rows = []
+        for (const item of body as CriteriaInput[]) {
+          rows.push(await insertCriteria(item, tx as unknown as typeof sql))
+        }
+        return rows
+      })
+      return NextResponse.json(data, { status: 201 })
+    }
+
+    const data = await insertCriteria(body as CriteriaInput)
     return NextResponse.json(data, { status: 201 })
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
   }
-
-  const { data, error } = await supabase
-    .from('criteria')
-    .insert(body)
-    .select()
-    .single()
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json(data, { status: 201 })
 }
 
 export async function PUT(req: Request) {
@@ -52,16 +89,18 @@ export async function PUT(req: Request) {
   const { id, ...fields } = body
   if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 })
 
-  const supabase = createServiceClient()
-  const { data, error } = await supabase
-    .from('criteria')
-    .update(fields)
-    .eq('id', id)
-    .select()
-    .single()
+  const row = pickCriteriaFields(fields as CriteriaInput)
+  const cols = Object.keys(row)
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json(data)
+  try {
+    const [data] = cols.length
+      ? await sql`update criteria set ${sql(row, cols)} where id = ${id} returning *`
+      : await sql`select * from criteria where id = ${id}`
+    if (!data) return NextResponse.json({ error: 'Criteria not found' }, { status: 500 })
+    return NextResponse.json(data)
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 }
 
 export async function DELETE(req: Request) {
@@ -74,8 +113,10 @@ export async function DELETE(req: Request) {
   const id = searchParams.get('id')
   if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 })
 
-  const supabase = createServiceClient()
-  const { error } = await supabase.from('criteria').delete().eq('id', id)
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  try {
+    await sql`delete from criteria where id = ${id}`
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
   return NextResponse.json({ ok: true })
 }

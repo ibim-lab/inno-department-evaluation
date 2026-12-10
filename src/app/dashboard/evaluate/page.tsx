@@ -1,6 +1,6 @@
 import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql } from '@/lib/db'
 import { getSelectedPeriod } from '@/lib/selected-period'
 import EvaluateClient from './EvaluateClient'
 import type { Criterion, Department, MatrixEntry, EvaluationRow, ScoreRow, AutoScoreRow } from './EvaluateClient'
@@ -13,8 +13,6 @@ export default async function EvaluatePage() {
   const myDeptId = session.user.departmentId ?? null
   const isLeader = role === 'leadership'
   const leaderId = session.user.id
-
-  const supabase = createServiceClient()
 
   const period = await getSelectedPeriod()
 
@@ -45,29 +43,25 @@ export default async function EvaluatePage() {
   // Determine region for criteria filtering (dept/leadership see only their region)
   let myRegion: string | null = null
   if (isLeader) {
-    const { data: ldr } = await supabase.from('users').select('region').eq('id', leaderId).maybeSingle()
+    const [ldr] = await sql<{ region: string | null }[]>`select region from users where id = ${leaderId} limit 1`
     myRegion = ldr?.region ?? 'Miền Bắc'
   } else if (role === 'department' && myDeptId) {
-    const { data: dept } = await supabase.from('departments').select('region').eq('id', myDeptId).maybeSingle()
+    const [dept] = await sql<{ region: string | null }[]>`select region from departments where id = ${myDeptId} limit 1`
     myRegion = dept?.region ?? 'Miền Bắc'
   }
 
-  let criteriaBaseQ = supabase
-    .from('criteria')
-    .select('id, code, name, weight, input_type, auto_source, display_order, region')
-    .eq('period_id', period.id)
-    .order('display_order')
-  if (myRegion) criteriaBaseQ = criteriaBaseQ.eq('region', myRegion) as typeof criteriaBaseQ
-
   const [criteriaResult, deptsResult] = await Promise.all([
-    criteriaBaseQ,
-    supabase
-      .from('departments')
-      .select('id, name, code, region')
-      .order('name'),
+    sql<Criterion[]>`
+      select id, code, name, weight, input_type, auto_source, display_order, region
+      from criteria
+      where period_id = ${period.id}
+        ${myRegion ? sql`and region = ${myRegion}` : sql``}
+      order by display_order
+    `,
+    sql<Department[]>`select id, name, code, region from departments order by name`,
   ])
 
-  const depts = (deptsResult.data ?? []) as Department[]
+  const depts = [...deptsResult]
 
   // Matrix: leaders evaluate all departments as themselves
   let matrix: MatrixEntry[] = []
@@ -76,65 +70,54 @@ export default async function EvaluatePage() {
       .filter(d => !myRegion || (d.region ?? 'Miền Bắc') === myRegion)
       .map(d => ({ evaluator_id: leaderId, target_id: d.id }))
   } else if (role === 'department' && myDeptId) {
-    const { data } = await supabase
-      .from('evaluation_matrix')
-      .select('evaluator_id, target_id')
-      .eq('period_id', period.id)
-      .eq('evaluator_id', myDeptId)
-    matrix = (data ?? []) as MatrixEntry[]
+    matrix = [...await sql<MatrixEntry[]>`
+      select evaluator_id, target_id from evaluation_matrix
+      where period_id = ${period.id} and evaluator_id = ${myDeptId}
+    `]
   } else {
     // super_admin: all matrix entries
-    const { data } = await supabase
-      .from('evaluation_matrix')
-      .select('evaluator_id, target_id')
-      .eq('period_id', period.id)
-    matrix = (data ?? []) as MatrixEntry[]
+    matrix = [...await sql<MatrixEntry[]>`
+      select evaluator_id, target_id from evaluation_matrix
+      where period_id = ${period.id}
+    `]
   }
 
   // Evaluations: leaders fetch by their user ID
   let evaluations: EvaluationRow[] = []
   if (isLeader) {
-    const { data } = await supabase
-      .from('evaluations')
-      .select('id, evaluator_id, target_id, status, total_score')
-      .eq('period_id', period.id)
-      .eq('evaluator_id', leaderId)
-    evaluations = (data ?? []) as EvaluationRow[]
+    evaluations = [...await sql<EvaluationRow[]>`
+      select id, evaluator_id, target_id, status, total_score from evaluations
+      where period_id = ${period.id} and evaluator_id = ${leaderId}
+    `]
   } else if (role === 'department' && myDeptId) {
-    const { data } = await supabase
-      .from('evaluations')
-      .select('id, evaluator_id, target_id, status, total_score')
-      .eq('period_id', period.id)
-      .eq('evaluator_id', myDeptId)
-    evaluations = (data ?? []) as EvaluationRow[]
+    evaluations = [...await sql<EvaluationRow[]>`
+      select id, evaluator_id, target_id, status, total_score from evaluations
+      where period_id = ${period.id} and evaluator_id = ${myDeptId}
+    `]
   } else {
-    const { data } = await supabase
-      .from('evaluations')
-      .select('id, evaluator_id, target_id, status, total_score')
-      .eq('period_id', period.id)
-    evaluations = (data ?? []) as EvaluationRow[]
+    evaluations = [...await sql<EvaluationRow[]>`
+      select id, evaluator_id, target_id, status, total_score from evaluations
+      where period_id = ${period.id}
+    `]
   }
 
   const evalIds = evaluations.map(e => e.id)
   let scores: ScoreRow[] = []
   if (evalIds.length > 0) {
-    const { data } = await supabase
-      .from('evaluation_scores')
-      .select('evaluation_id, criteria_id, raw_score, note')
-      .in('evaluation_id', evalIds)
-    scores = (data ?? []) as ScoreRow[]
+    scores = [...await sql<ScoreRow[]>`
+      select evaluation_id, criteria_id, raw_score, note from evaluation_scores
+      where evaluation_id = any(${evalIds}::uuid[])
+    `]
   }
 
   // Fetch auto_scores for target departments
   const allTargetIds = [...new Set(matrix.map(m => m.target_id))]
   let autoScores: AutoScoreRow[] = []
   if (allTargetIds.length > 0) {
-    const { data: autoData } = await supabase
-      .from('auto_scores')
-      .select('dept_id, criteria_id, raw_score')
-      .eq('period_id', period.id)
-      .in('dept_id', allTargetIds)
-    autoScores = (autoData ?? []) as AutoScoreRow[]
+    autoScores = [...await sql<AutoScoreRow[]>`
+      select dept_id, criteria_id, raw_score from auto_scores
+      where period_id = ${period.id} and dept_id = any(${allTargetIds}::uuid[])
+    `]
   }
 
   return (
@@ -142,7 +125,7 @@ export default async function EvaluatePage() {
       periodId={period.id}
       periodLabel={`Quý ${period.quarter} · ${period.year}`}
       periodStatus={period.status as 'draft' | 'open' | 'closed'}
-      criteria={(criteriaResult.data ?? []) as Criterion[]}
+      criteria={[...criteriaResult]}
       depts={depts}
       matrix={matrix}
       initialEvaluations={evaluations}

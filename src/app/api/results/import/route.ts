@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql, errorMessage } from '@/lib/db'
 
 // POST /api/results/import
 // Body: { period_id, region, overrides: [{dept_id, score}] }
@@ -25,34 +25,37 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Missing fields' }, { status: 400 })
   }
 
-  const supabase = createServiceClient()
-
   // Scope the delete to only depts in this region
-  const { data: regionDepts } = await supabase
-    .from('departments')
-    .select('id')
-    .eq('region', region)
-  const regionDeptIds = (regionDepts ?? []).map((d: { id: string }) => d.id)
+  const regionDepts = await sql<{ id: string }[]>`
+    select id from departments where region = ${region}
+  `
+  const regionDeptIds = regionDepts.map(d => d.id)
 
   if (regionDeptIds.length > 0) {
-    const { error: delErr } = await supabase
-      .from('score_overrides')
-      .delete()
-      .eq('period_id', period_id)
-      .in('dept_id', regionDeptIds)
-    if (delErr) return NextResponse.json({ error: delErr.message }, { status: 500 })
+    try {
+      await sql`
+        delete from score_overrides
+        where period_id = ${period_id} and dept_id = any(${regionDeptIds}::uuid[])
+      `
+    } catch (err) {
+      return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+    }
   }
 
   if (overrides.length > 0) {
-    const { error: insErr } = await supabase
-      .from('score_overrides')
-      .insert(overrides.map(o => ({
+    try {
+      const rows = overrides.map(o => ({
         period_id,
         dept_id: o.dept_id,
         score: o.score,
         imported_by: user.id,
-      })))
-    if (insErr) return NextResponse.json({ error: insErr.message }, { status: 500 })
+      }))
+      await sql`
+        insert into score_overrides ${sql(rows, 'period_id', 'dept_id', 'score', 'imported_by')}
+      `
+    } catch (err) {
+      return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+    }
   }
 
   return NextResponse.json({ success: true, count: overrides.length })

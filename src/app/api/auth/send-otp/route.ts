@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql } from '@/lib/db'
 import nodemailer from 'nodemailer'
 
 const transporter = nodemailer.createTransport({
@@ -19,15 +19,17 @@ export async function POST(req: Request) {
   const email = typeof body?.email === 'string' ? body.email.toLowerCase().trim() : ''
   if (!email) return NextResponse.json({ error: 'Email không hợp lệ.' }, { status: 400 })
 
-  const supabase = createServiceClient()
-
   // Run user lookup and rate-limit check in parallel
   const cooldownSince = new Date(Date.now() - 60_000).toISOString()
-  const [{ data: user }, { data: recent }] = await Promise.all([
-    supabase.from('users').select('id, name').eq('email', email).maybeSingle(),
-    supabase.from('otp_codes').select('created_at')
-      .eq('email', email).eq('used', false)
-      .gt('created_at', cooldownSince).limit(1).maybeSingle(),
+  const [[user], [recent]] = await Promise.all([
+    sql<{ id: string; name: string }[]>`
+      select id, name from users where email = ${email} limit 1
+    `,
+    sql<{ created_at: string }[]>`
+      select created_at from otp_codes
+      where email = ${email} and used = false and created_at > ${cooldownSince}
+      limit 1
+    `,
   ])
 
   if (!user) {
@@ -48,10 +50,15 @@ export async function POST(req: Request) {
   const code      = String(Math.floor(100_000 + Math.random() * 900_000))
   const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString()
 
-  const { error: dbErr } = await supabase
-    .from('otp_codes')
-    .insert({ email, code, expires_at: expiresAt })
-  if (dbErr) return NextResponse.json({ error: 'Lỗi hệ thống.' }, { status: 500 })
+  try {
+    await sql`
+      insert into otp_codes (email, code, expires_at)
+      values (${email}, ${code}, ${expiresAt})
+    `
+  } catch (err) {
+    console.error('[send-otp] DB error:', err)
+    return NextResponse.json({ error: 'Lỗi hệ thống.' }, { status: 500 })
+  }
 
   // Dev fallback: log to console when SMTP is not configured
   if (!process.env.SMTP_HOST) {

@@ -1,11 +1,6 @@
-const DEFAULT_REGION = 'Miền Bắc'
+import { sql } from '@/lib/db'
 
-type QueryResult<T> = { data: T[] | null; error: { message: string } | null }
-type SelectQuery<T> = PromiseLike<QueryResult<T>> & {
-  eq: (column: string, value: unknown) => PromiseLike<QueryResult<T>>
-}
-type TableQuery<T> = { select: (columns: string) => SelectQuery<T> }
-type SupabaseLike = { from: <T = unknown>(table: string) => TableQuery<T> }
+const DEFAULT_REGION = 'Miền Bắc'
 
 type DepartmentRow = {
   id: string
@@ -43,29 +38,13 @@ function labelDept(dept: DepartmentRow | undefined, fallback: string) {
   return dept ? (dept.code ?? dept.name) : fallback
 }
 
-export async function getEvaluationCompletion(supabaseClient: unknown, periodId: string) {
-  const supabase = supabaseClient as SupabaseLike
-  const [
-    departmentsResult,
-    leadersResult,
-    matrixResult,
-    evaluationsResult,
-  ] = await Promise.all([
-    supabase.from<DepartmentRow>('departments').select('id, name, code, region'),
-    supabase.from<LeaderRow>('users').select('id, name, region').eq('role', 'leadership'),
-    supabase.from<MatrixRow>('evaluation_matrix').select('evaluator_id, target_id').eq('period_id', periodId),
-    supabase.from<EvaluationRow>('evaluations').select('evaluator_id, target_id, status').eq('period_id', periodId),
+export async function getEvaluationCompletion(periodId: string) {
+  const [departments, leaders, matrix, evaluations] = await Promise.all([
+    sql<DepartmentRow[]>`select id, name, code, region from departments`,
+    sql<LeaderRow[]>`select id, name, region from users where role = 'leadership'`,
+    sql<MatrixRow[]>`select evaluator_id, target_id from evaluation_matrix where period_id = ${periodId}`,
+    sql<EvaluationRow[]>`select evaluator_id, target_id, status from evaluations where period_id = ${periodId}`,
   ])
-
-  if (departmentsResult.error) throw new Error(departmentsResult.error.message)
-  if (leadersResult.error) throw new Error(leadersResult.error.message)
-  if (matrixResult.error) throw new Error(matrixResult.error.message)
-  if (evaluationsResult.error) throw new Error(evaluationsResult.error.message)
-
-  const departments = departmentsResult.data ?? []
-  const leaders = leadersResult.data ?? []
-  const matrix = matrixResult.data ?? []
-  const evaluations = evaluationsResult.data ?? []
 
   const deptById = new Map(departments.map(dept => [dept.id, dept]))
   const submitted = new Set(

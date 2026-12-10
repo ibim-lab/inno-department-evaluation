@@ -1,20 +1,28 @@
 import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql, errorMessage } from '@/lib/db'
+
+type MatrixEntry = { evaluator_id: string; target_id: string; selected_by: string | null }
+
+function fetchMatrix(periodId: string) {
+  return sql<MatrixEntry[]>`
+    select evaluator_id, target_id, selected_by
+    from evaluation_matrix
+    where period_id = ${periodId}
+  `
+}
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url)
   const periodId = searchParams.get('periodId')
   if (!periodId) return NextResponse.json({ error: 'Missing periodId' }, { status: 400 })
 
-  const supabase = createServiceClient()
-  const { data, error } = await supabase
-    .from('evaluation_matrix')
-    .select('evaluator_id, target_id, selected_by')
-    .eq('period_id', periodId)
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json(data ?? [])
+  try {
+    const data = await fetchMatrix(periodId)
+    return NextResponse.json(data)
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 }
 
 // POST body: { period_id, evaluator_id, target_id, action: 'add'|'remove'|'clear' }
@@ -34,15 +42,12 @@ export async function POST(req: Request) {
   }
 
   const canManageAll = user.role === 'super_admin' || user.role === 'leadership'
-  const supabase = createServiceClient()
 
   // Department users cannot act on a locked matrix
   if (!canManageAll && (action === 'add' || action === 'remove')) {
-    const { data: periodRow } = await supabase
-      .from('evaluation_periods')
-      .select('matrix_locked')
-      .eq('id', period_id)
-      .maybeSingle()
+    const [periodRow] = await sql<{ matrix_locked: boolean | null }[]>`
+      select matrix_locked from evaluation_periods where id = ${period_id} limit 1
+    `
     if (periodRow?.matrix_locked) {
       return NextResponse.json({ error: 'Ma trận đang bị khóa' }, { status: 403 })
     }
@@ -51,15 +56,14 @@ export async function POST(req: Request) {
   if (action === 'clear') {
     if (!canManageAll) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-    await supabase.from('evaluations').delete().eq('period_id', period_id)
-    await supabase.from('evaluation_matrix').delete().eq('period_id', period_id)
-
-    const { data, error } = await supabase
-      .from('evaluation_matrix')
-      .select('evaluator_id, target_id, selected_by')
-      .eq('period_id', period_id)
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-    return NextResponse.json({ entries: data ?? [] })
+    try {
+      await sql`delete from evaluations where period_id = ${period_id}`
+      await sql`delete from evaluation_matrix where period_id = ${period_id}`
+      const data = await fetchMatrix(period_id)
+      return NextResponse.json({ entries: data })
+    } catch (err) {
+      return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+    }
   }
 
   if (!evaluator_id || !target_id) {
@@ -72,13 +76,14 @@ export async function POST(req: Request) {
   }
 
   // Validate upper-triangle: evaluator must have strictly lower display_order than target
-  const { data: deptRows } = await supabase
-    .from('departments')
-    .select('id, display_order, name')
-    .in('id', [evaluator_id, target_id])
+  const deptRows = await sql<{ id: string; display_order: number; name: string }[]>`
+    select id, display_order, name
+    from departments
+    where id = any(${[evaluator_id, target_id]}::uuid[])
+  `.catch(() => [] as { id: string; display_order: number; name: string }[])
 
-  const evaluatorDept = deptRows?.find(d => d.id === evaluator_id)
-  const targetDept    = deptRows?.find(d => d.id === target_id)
+  const evaluatorDept = deptRows.find(d => d.id === evaluator_id)
+  const targetDept    = deptRows.find(d => d.id === target_id)
 
   if (!evaluatorDept || !targetDept) {
     return NextResponse.json({ error: 'Invalid department ids' }, { status: 400 })
@@ -99,51 +104,62 @@ export async function POST(req: Request) {
 
   if (action === 'add') {
     // Create both directions: A→B (chosen) and B→A (mirror, so B must evaluate A back)
-    const { error } = await supabase
-      .from('evaluation_matrix')
-      .upsert(
-        [
-          { period_id, evaluator_id,        target_id,    selected_by: user.id },
-          { period_id, evaluator_id: target_id, target_id: evaluator_id, selected_by: user.id },
-        ],
-        { onConflict: 'period_id,evaluator_id,target_id', ignoreDuplicates: true }
-      )
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    try {
+      const rows = [
+        { period_id, evaluator_id,            target_id,               selected_by: user.id },
+        { period_id, evaluator_id: target_id, target_id: evaluator_id, selected_by: user.id },
+      ]
+      await sql`
+        insert into evaluation_matrix ${sql(rows, 'period_id', 'evaluator_id', 'target_id', 'selected_by')}
+        on conflict (period_id, evaluator_id, target_id) do nothing
+      `
+    } catch (err) {
+      return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+    }
 
-    // Fire chosen_for_evaluation notification to the target dept
-    await supabase.from('notifications').insert({
-      type: 'chosen_for_evaluation',
-      recipient_dept_id: target_id,
-      data: {
-        evaluator_dept_id:   evaluator_id,
-        evaluator_dept_name: evaluatorDept.name,
-        period_id,
-      },
-    })
+    // Fire chosen_for_evaluation notification to the target dept (best effort)
+    try {
+      await sql`
+        insert into notifications (type, recipient_dept_id, data)
+        values (
+          'chosen_for_evaluation',
+          ${target_id},
+          ${sql.json({
+            evaluator_dept_id:   evaluator_id,
+            evaluator_dept_name: evaluatorDept.name,
+            period_id,
+          })}
+        )
+      `
+    } catch (err) {
+      console.error('[matrix] failed to create notification', err)
+    }
 
   } else if (action === 'remove') {
     // Remove both directions
-    const { error } = await supabase
-      .from('evaluation_matrix')
-      .delete()
-      .eq('period_id', period_id)
-      .or(
-        `and(evaluator_id.eq.${evaluator_id},target_id.eq.${target_id}),` +
-        `and(evaluator_id.eq.${target_id},target_id.eq.${evaluator_id})`
-      )
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    try {
+      await sql`
+        delete from evaluation_matrix
+        where period_id = ${period_id}
+          and (
+            (evaluator_id = ${evaluator_id} and target_id = ${target_id})
+            or (evaluator_id = ${target_id} and target_id = ${evaluator_id})
+          )
+      `
+    } catch (err) {
+      return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+    }
 
   } else {
     return NextResponse.json({ error: 'Invalid action' }, { status: 400 })
   }
 
-  const { data, error: fetchError } = await supabase
-    .from('evaluation_matrix')
-    .select('evaluator_id, target_id, selected_by')
-    .eq('period_id', period_id)
-
-  if (fetchError) return NextResponse.json({ error: fetchError.message }, { status: 500 })
-  return NextResponse.json({ entries: data ?? [] })
+  try {
+    const data = await fetchMatrix(period_id)
+    return NextResponse.json({ entries: data })
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 }
 
 // PATCH /api/matrix
@@ -154,7 +170,6 @@ export async function PATCH(req: Request) {
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = await req.json() as Record<string, unknown>
-  const supabase = createServiceClient()
 
   // ── Commit / decommit ──
   if ('commit' in body) {
@@ -167,18 +182,21 @@ export async function PATCH(req: Request) {
     const deptId = user.departmentId
     if (!deptId) return NextResponse.json({ error: 'No department' }, { status: 400 })
 
-    if (commit) {
-      const { error } = await supabase
-        .from('matrix_commits')
-        .upsert({ period_id, dept_id: deptId, committed_by: user.id }, { onConflict: 'period_id,dept_id' })
-      if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-    } else {
-      const { error } = await supabase
-        .from('matrix_commits')
-        .delete()
-        .eq('period_id', period_id)
-        .eq('dept_id', deptId)
-      if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    try {
+      if (commit) {
+        await sql`
+          insert into matrix_commits (period_id, dept_id, committed_by)
+          values (${period_id}, ${deptId}, ${user.id})
+          on conflict (period_id, dept_id) do update set committed_by = excluded.committed_by
+        `
+      } else {
+        await sql`
+          delete from matrix_commits
+          where period_id = ${period_id} and dept_id = ${deptId}
+        `
+      }
+    } catch (err) {
+      return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
     }
     return NextResponse.json({ ok: true })
   }
@@ -193,11 +211,10 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: 'Missing period_id or locked' }, { status: 400 })
   }
 
-  const { error } = await supabase
-    .from('evaluation_periods')
-    .update({ matrix_locked: locked })
-    .eq('id', period_id)
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  try {
+    await sql`update evaluation_periods set matrix_locked = ${locked} where id = ${period_id}`
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
   return NextResponse.json({ ok: true, locked })
 }

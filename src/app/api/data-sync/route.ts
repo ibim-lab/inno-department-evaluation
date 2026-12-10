@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql, errorMessage } from '@/lib/db'
 
 // POST /api/data-sync
 // Body: { periodId, source: 'noi_quy'|'timesheets', scores: [{deptId, score}] }
@@ -22,17 +22,17 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Missing fields' }, { status: 400 })
   }
 
-  const supabase = createServiceClient()
-
   // Find auto criteria for this source and period
-  const { data: criteriaData, error: criteriaErr } = await supabase
-    .from('criteria')
-    .select('id, weight')
-    .eq('period_id', periodId)
-    .eq('auto_source', source)
-
-  if (criteriaErr) return NextResponse.json({ error: criteriaErr.message }, { status: 500 })
-  if (!criteriaData || criteriaData.length === 0) {
+  let criteriaData: { id: string; weight: number }[]
+  try {
+    criteriaData = await sql<{ id: string; weight: number }[]>`
+      select id, weight from criteria
+      where period_id = ${periodId} and auto_source = ${source}
+    `
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
+  if (criteriaData.length === 0) {
     return NextResponse.json(
       { error: `Không tìm thấy tiêu chí loại "${source}" trong kỳ này` },
       { status: 404 },
@@ -53,11 +53,17 @@ export async function POST(req: Request) {
     }))
   )
 
-  const { error: upsertErr } = await supabase
-    .from('auto_scores')
-    .upsert(rows, { onConflict: 'period_id,dept_id,criteria_id' })
-
-  if (upsertErr) return NextResponse.json({ error: upsertErr.message }, { status: 500 })
+  try {
+    await sql`
+      insert into auto_scores ${sql(rows, 'period_id', 'dept_id', 'criteria_id', 'source', 'raw_score', 'updated_at')}
+      on conflict (period_id, dept_id, criteria_id) do update set
+        source     = excluded.source,
+        raw_score  = excluded.raw_score,
+        updated_at = excluded.updated_at
+    `
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 
   return NextResponse.json({ updated: rows.length })
 }

@@ -1,13 +1,14 @@
 import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
-import { createServiceClient } from '@/lib/supabase/server'
-import { fetchRowsByIds } from '@/lib/supabase-pagination'
+import { sql } from '@/lib/db'
 import ResultsClient from './ResultsClient'
 import type { DeptResult, CriterionInfo } from './ResultsClient'
 
 type CriterionWithRegion = CriterionInfo & { region?: string | null }
 type SubmittedEvaluation = { id: string; target_id: string; total_score?: number | null; period_id?: string }
 type ScoreRow = { evaluation_id: string; criteria_id: string; raw_score: number | null; weighted_score?: number | null }
+type DeptRow = { id: string; name: string; code: string | null; region: string | null }
+type CriteriaRow = { id: string; code: string | null; name: string; weight: number; input_type: string; region: string | null; period_id: string }
 
 const DEFAULT_REGION = 'Miền Bắc'
 
@@ -69,20 +70,17 @@ export default async function ResultsPage({
   const myDeptId = session.user.departmentId ?? null
   const canManageAll = role === 'super_admin' || role === 'leadership'
 
-  const supabase = createServiceClient()
-
   let myRegion: string | null = null
   if (role === 'leadership') {
-    const { data: ldr } = await supabase.from('users').select('region').eq('id', session.user.id).maybeSingle()
+    const [ldr] = await sql<{ region: string | null }[]>`select region from users where id = ${session.user.id} limit 1`
     myRegion = ldr?.region ?? 'Miền Bắc'
   }
 
-  const { data: periodsData } = await supabase
-    .from('evaluation_periods')
-    .select('id, quarter, year, status')
-    .order('year', { ascending: false })
-    .order('quarter', { ascending: false })
-  const periods = periodsData ?? []
+  const periods = await sql<{ id: string; quarter: number; year: number; status: string }[]>`
+    select id, quarter, year, status
+    from evaluation_periods
+    order by year desc, quarter desc
+  `
 
   const years = [...new Set(periods.map(p => p.year as number))].sort((a, b) => b - a)
 
@@ -112,12 +110,10 @@ export default async function ResultsPage({
   }
 
   // Shared queries
-  const [deptsResult, leadersResult] = await Promise.all([
-    supabase.from('departments').select('id, name, code, region').order('name'),
-    supabase.from('users').select('id, region').eq('role', 'leadership'),
+  const [depts, leaders] = await Promise.all([
+    sql<DeptRow[]>`select id, name, code, region from departments order by name`,
+    sql<{ id: string; region: string | null }[]>`select id, region from users where role = 'leadership'`,
   ])
-  const depts   = deptsResult.data ?? []
-  const leaders = leadersResult.data ?? []
 
   let results: DeptResult[]
   let criteria: CriterionWithRegion[]
@@ -143,39 +139,45 @@ export default async function ResultsPage({
     activePeriodId = period.id
 
     const [criteriaResult, matrixResult, evalsResult] = await Promise.all([
-      supabase.from('criteria').select('id, code, name, weight, input_type, region').eq('period_id', period.id).order('display_order'),
-      supabase.from('evaluation_matrix').select('evaluator_id, target_id').eq('period_id', period.id),
-      supabase.from('evaluations').select('id, target_id, total_score').eq('period_id', period.id).eq('status', 'submitted'),
+      sql<Omit<CriteriaRow, 'period_id'>[]>`
+        select id, code, name, weight, input_type, region
+        from criteria where period_id = ${period.id}
+        order by display_order
+      `,
+      sql<{ evaluator_id: string; target_id: string }[]>`
+        select evaluator_id, target_id from evaluation_matrix where period_id = ${period.id}
+      `,
+      sql<SubmittedEvaluation[]>`
+        select id, target_id, total_score from evaluations
+        where period_id = ${period.id} and status = 'submitted'
+      `,
     ])
 
-    criteria = (criteriaResult.data ?? []).map(c => ({
+    criteria = criteriaResult.map(c => ({
       id: c.id, code: c.code, name: c.name, weight: Number(c.weight),
       input_type: c.input_type as 'manual' | 'auto',
       region: c.region ?? null,
     }))
-    const matrix    = matrixResult.data ?? []
-    const submitted = evalsResult.data ?? []
+    const matrix    = matrixResult
+    const submitted = evalsResult
     totalSubmitted  = submitted.length
 
     const evalIds = submitted.map(e => e.id)
     let rawScores: { evaluation_id: string; criteria_id: string; raw_score: number | null; weighted_score: number | null }[] = []
     if (evalIds.length > 0) {
-      rawScores = await fetchRowsByIds<{ evaluation_id: string; criteria_id: string; raw_score: number | null; weighted_score: number | null }>(
-        supabase,
-        'evaluation_scores',
-        'evaluation_id, criteria_id, raw_score, weighted_score',
-        'evaluation_id',
-        evalIds
-      )
+      rawScores = [...await sql<{ evaluation_id: string; criteria_id: string; raw_score: number | null; weighted_score: number | null }[]>`
+        select evaluation_id, criteria_id, raw_score, weighted_score
+        from evaluation_scores
+        where evaluation_id = any(${evalIds}::uuid[])
+      `]
     }
 
-    const { data: autoScoresData } = await supabase
-      .from('auto_scores')
-      .select('dept_id, criteria_id, raw_score')
-      .eq('period_id', period.id)
+    const autoScoresData = await sql<{ dept_id: string; criteria_id: string; raw_score: number }[]>`
+      select dept_id, criteria_id, raw_score from auto_scores where period_id = ${period.id}
+    `
 
     const autoScoreMap = new Map<string, Map<string, number>>()
-    for (const row of autoScoresData ?? []) {
+    for (const row of autoScoresData) {
       if (!autoScoreMap.has(row.dept_id)) autoScoreMap.set(row.dept_id, new Map())
       autoScoreMap.get(row.dept_id)!.set(row.criteria_id, Number(row.raw_score))
     }
@@ -199,11 +201,10 @@ export default async function ResultsPage({
     })
 
     // Load persisted score overrides — apply for all roles so department users see imported results
-    const { data: overridesData } = await supabase
-      .from('score_overrides')
-      .select('dept_id, score')
-      .eq('period_id', period.id)
-    for (const ov of overridesData ?? []) {
+    const overridesData = await sql<{ dept_id: string; score: number }[]>`
+      select dept_id, score from score_overrides where period_id = ${period.id}
+    `
+    for (const ov of overridesData) {
       const r = results.find(r => r.id === ov.dept_id)
       if (r) r.avgScore = Number(ov.score)
       if (canManageAll) {
@@ -232,28 +233,38 @@ export default async function ResultsPage({
       totalSubmitted = 0
     } else {
       const [yCritRes, yEvalsRes, yAutoRes, yOverridesRes] = await Promise.all([
-        supabase.from('criteria').select('id, weight, input_type, period_id, region').in('period_id', yearPeriodIds),
-        supabase.from('evaluations').select('id, target_id, total_score, period_id').in('period_id', yearPeriodIds).eq('status', 'submitted'),
-        supabase.from('auto_scores').select('dept_id, criteria_id, raw_score, period_id').in('period_id', yearPeriodIds),
-        supabase.from('score_overrides').select('dept_id, score, period_id').in('period_id', yearPeriodIds),
+        sql<Pick<CriteriaRow, 'id' | 'weight' | 'input_type' | 'period_id' | 'region'>[]>`
+          select id, weight, input_type, period_id, region
+          from criteria where period_id = any(${yearPeriodIds}::uuid[])
+        `,
+        sql<{ id: string; target_id: string; total_score: number | null; period_id: string }[]>`
+          select id, target_id, total_score, period_id from evaluations
+          where period_id = any(${yearPeriodIds}::uuid[]) and status = 'submitted'
+        `,
+        sql<{ dept_id: string; criteria_id: string; raw_score: number; period_id: string }[]>`
+          select dept_id, criteria_id, raw_score, period_id
+          from auto_scores where period_id = any(${yearPeriodIds}::uuid[])
+        `,
+        sql<{ dept_id: string; score: number; period_id: string }[]>`
+          select dept_id, score, period_id
+          from score_overrides where period_id = any(${yearPeriodIds}::uuid[])
+        `,
       ])
 
-      totalSubmitted = (yEvalsRes.data ?? []).length
-      const yEvalIds = (yEvalsRes.data ?? []).map(e => e.id)
+      totalSubmitted = yEvalsRes.length
+      const yEvalIds = yEvalsRes.map(e => e.id)
       let yScores: ScoreRow[] = []
       if (yEvalIds.length > 0) {
-        yScores = await fetchRowsByIds<ScoreRow>(
-          supabase,
-          'evaluation_scores',
-          'evaluation_id, criteria_id, raw_score',
-          'evaluation_id',
-          yEvalIds
-        )
+        yScores = [...await sql<ScoreRow[]>`
+          select evaluation_id, criteria_id, raw_score
+          from evaluation_scores
+          where evaluation_id = any(${yEvalIds}::uuid[])
+        `]
       }
 
       // Build override map: periodId → deptId → final score
       const yOverrideMap = new Map<string, Map<string, number>>()
-      for (const ov of yOverridesRes.data ?? []) {
+      for (const ov of yOverridesRes) {
         if (!yOverrideMap.has(ov.period_id)) yOverrideMap.set(ov.period_id, new Map())
         yOverrideMap.get(ov.period_id)!.set(ov.dept_id, Number(ov.score))
       }
@@ -263,7 +274,7 @@ export default async function ResultsPage({
 
       for (const yp of yearPeriods) {
         const periodOverrides = yOverrideMap.get(yp.id)
-        const pCrit  = (yCritRes.data ?? [])
+        const pCrit  = yCritRes
           .filter(c => c.period_id === yp.id)
           .map(c => ({
             id: c.id,
@@ -273,8 +284,8 @@ export default async function ResultsPage({
             input_type: c.input_type as 'manual' | 'auto',
             region: c.region ?? null,
           }))
-        const pEvals = (yEvalsRes.data ?? []).filter(e => e.period_id === yp.id)
-        const pAuto  = (yAutoRes.data ?? []).filter(a => a.period_id === yp.id)
+        const pEvals = yEvalsRes.filter(e => e.period_id === yp.id)
+        const pAuto  = yAutoRes.filter(a => a.period_id === yp.id)
         const pScores = yScores.filter(s => pEvals.some(e => e.id === s.evaluation_id))
 
         const pAutoMap = new Map<string, Map<string, number>>()
@@ -310,7 +321,7 @@ export default async function ResultsPage({
         const avgScore      = scores.length > 0
           ? scores.reduce((a, b) => a + b) / scores.length
           : null
-        const receivedCount = (yEvalsRes.data ?? []).filter(e => e.target_id === dept.id).length
+        const receivedCount = yEvalsRes.filter(e => e.target_id === dept.id).length
         return {
           id: dept.id, name: dept.name, code: dept.code,
           region: dept.region ?? 'Miền Bắc',

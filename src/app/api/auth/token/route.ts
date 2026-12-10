@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { SignJWT } from 'jose'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql } from '@/lib/db'
 
 const SECRET = new TextEncoder().encode(process.env.AUTH_SECRET ?? '')
 
@@ -10,28 +10,43 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'email and password required' }, { status: 400 })
   }
 
-  const supabase = createServiceClient()
-  const { data: user, error } = await supabase
-    .from('users')
-    .select('id, name, email, role, department_id, password_hash, departments(name)')
-    .eq('email', body.email as string)
-    .maybeSingle()
-
-  if (error || !user || user.password_hash !== (body.password as string)) {
-    return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
+  type TokenUser = {
+    id: string
+    name: string
+    email: string
+    role: string
+    department_id: string | null
+    password_hash: string | null
+    department_name: string | null
   }
 
-  const deptRaw = user.departments
-  const dept = Array.isArray(deptRaw)
-    ? (deptRaw[0] as { name: string } | undefined)
-    : (deptRaw as { name: string } | null)
+  // NOTE: public.users currently has no password_hash column, so this query
+  // errors and the endpoint answers 401 — same behaviour as the Supabase version.
+  let user: TokenUser | undefined
+  try {
+    const rows = await sql<TokenUser[]>`
+      select u.id, u.name, u.email, u.role, u.department_id, u.password_hash,
+             d.name as department_name
+      from users u
+      left join departments d on d.id = u.department_id
+      where u.email = ${body.email as string}
+      limit 1
+    `
+    user = rows[0]
+  } catch {
+    user = undefined
+  }
+
+  if (!user || user.password_hash !== (body.password as string)) {
+    return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
+  }
 
   const token = await new SignJWT({
     name: user.name,
     email: user.email,
     role: user.role,
     departmentId: user.department_id ?? null,
-    departmentName: dept?.name ?? null,
+    departmentName: user.department_name ?? null,
   })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(user.id)

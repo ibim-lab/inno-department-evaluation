@@ -1,6 +1,23 @@
 import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql, errorMessage } from '@/lib/db'
+import type { AuthUser } from '@/lib/auth-helpers'
+
+// Recipient filter: admin/leadership see everything; departments see their own + broadcasts
+function recipientFilter(user: AuthUser) {
+  const canManageAll = user.role === 'super_admin' || user.role === 'leadership'
+  if (canManageAll) return sql``
+  return user.departmentId
+    ? sql`and (recipient_dept_id = ${user.departmentId} or recipient_dept_id is null)`
+    : sql`and recipient_dept_id is null`
+}
+
+async function visibleNotificationIds(user: AuthUser): Promise<string[]> {
+  const rows = await sql<{ id: string }[]>`
+    select id from notifications where true ${recipientFilter(user)}
+  `
+  return rows.map(n => n.id)
+}
 
 // GET /api/notifications
 // Returns notifications visible to the current user, with per-user is_read derived
@@ -9,55 +26,51 @@ export async function GET(req: Request) {
   const user = await getAuthUser(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const supabase = createServiceClient()
   const canManageAll = user.role === 'super_admin' || user.role === 'leadership'
 
   // Fetch user creation date so new accounts don't see historical notifications
-  const { data: userData } = await supabase
-    .from('users')
-    .select('created_at')
-    .eq('id', user.id)
-    .maybeSingle()
+  const [userData] = await sql<{ created_at: string | null }[]>`
+    select created_at from users where id = ${user.id} limit 1
+  `
 
   // Types visible to each role
   const visibleTypes = canManageAll
     ? ['report_submitted', 'period_started', 'period_ended']
     : ['chosen_for_evaluation', 'evaluation_submitted', 'period_started', 'period_ended', 'report_resolved', 'report_request']
 
-  let query = supabase
-    .from('notifications')
-    .select('id, type, recipient_dept_id, data, created_at')
-    .in('type', visibleTypes)
-    .order('created_at', { ascending: false })
-    .limit(50)
-
-  if (userData?.created_at) {
-    query = query.gte('created_at', userData.created_at)
+  type NotificationRow = {
+    id: string
+    type: string
+    recipient_dept_id: string | null
+    data: unknown
+    created_at: string
+  }
+  let items: NotificationRow[]
+  try {
+    items = await sql<NotificationRow[]>`
+      select id, type, recipient_dept_id, data, created_at
+      from notifications
+      where type = any(${visibleTypes}::text[])
+        ${userData?.created_at ? sql`and created_at >= ${userData.created_at}` : sql``}
+        ${recipientFilter(user)}
+      order by created_at desc
+      limit 50
+    `
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
   }
 
-  if (!canManageAll) {
-    if (user.departmentId) {
-      query = query.or(`recipient_dept_id.eq.${user.departmentId},recipient_dept_id.is.null`)
-    } else {
-      query = query.is('recipient_dept_id', null)
-    }
-  }
-
-  const { data: notifs, error } = await query
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-
-  const items = notifs ?? []
   if (items.length === 0) return NextResponse.json([])
 
   // Fetch read/dismissed state for current user
-  const { data: reads } = await supabase
-    .from('notification_reads')
-    .select('notification_id, dismissed')
-    .eq('user_id', user.id)
-    .in('notification_id', items.map(n => n.id))
+  const reads = await sql<{ notification_id: string; dismissed: boolean }[]>`
+    select notification_id, dismissed
+    from notification_reads
+    where user_id = ${user.id} and notification_id = any(${items.map(n => n.id)}::uuid[])
+  `
 
-  const readSet      = new Set((reads ?? []).filter(r => !r.dismissed).map(r => r.notification_id))
-  const dismissedSet = new Set((reads ?? []).filter(r => r.dismissed).map(r => r.notification_id))
+  const readSet      = new Set(reads.filter(r => !r.dismissed).map(r => r.notification_id))
+  const dismissedSet = new Set(reads.filter(r => r.dismissed).map(r => r.notification_id))
 
   const visible = items.filter(n => !dismissedSet.has(n.id))
   return NextResponse.json(visible.map(n => ({ ...n, is_read: readSet.has(n.id) })))
@@ -71,21 +84,12 @@ export async function PATCH(req: Request) {
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = await req.json()
-  const supabase = createServiceClient()
 
   let ids: string[] = []
 
   if (body.all === true) {
     // Fetch all visible notification IDs for this user
-    const canManageAll = user.role === 'super_admin' || user.role === 'leadership'
-    let q = supabase.from('notifications').select('id')
-    if (!canManageAll && user.departmentId) {
-      q = q.or(`recipient_dept_id.eq.${user.departmentId},recipient_dept_id.is.null`)
-    } else if (!canManageAll) {
-      q = q.is('recipient_dept_id', null)
-    }
-    const { data } = await q
-    ids = (data ?? []).map(n => n.id)
+    ids = await visibleNotificationIds(user)
   } else {
     ids = body.ids as string[]
     if (!Array.isArray(ids) || ids.length === 0) {
@@ -95,15 +99,22 @@ export async function PATCH(req: Request) {
 
   if (ids.length === 0) return NextResponse.json({ ok: true })
 
-  const { error } = await supabase
-    .from('notification_reads')
-    .upsert(
-      ids.map(id => ({ user_id: user.id, notification_id: id })),
-      { onConflict: 'user_id,notification_id', ignoreDuplicates: true }
-    )
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  try {
+    await sql`
+      insert into notification_reads ${sql(ids.map(id => ({ user_id: user.id, notification_id: id })), 'user_id', 'notification_id')}
+      on conflict (user_id, notification_id) do nothing
+    `
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
   return NextResponse.json({ ok: true })
+}
+
+async function dismiss(userId: string, ids: string[]) {
+  await sql`
+    insert into notification_reads ${sql(ids.map(id => ({ user_id: userId, notification_id: id, dismissed: true })), 'user_id', 'notification_id', 'dismissed')}
+    on conflict (user_id, notification_id) do update set dismissed = excluded.dismissed
+  `
 }
 
 // DELETE /api/notifications?id=xxx — dismiss one notification for the current user
@@ -113,40 +124,26 @@ export async function DELETE(req: Request) {
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { searchParams } = new URL(req.url)
-  const supabase = createServiceClient()
 
   if (searchParams.get('all') === 'true') {
-    const canManageAll = user.role === 'super_admin' || user.role === 'leadership'
-    let q = supabase.from('notifications').select('id')
-    if (!canManageAll && user.departmentId) {
-      q = q.or(`recipient_dept_id.eq.${user.departmentId},recipient_dept_id.is.null`)
-    } else if (!canManageAll) {
-      q = q.is('recipient_dept_id', null)
-    }
-    const { data } = await q
-    const ids = (data ?? []).map(n => n.id)
+    const ids = await visibleNotificationIds(user)
     if (ids.length === 0) return NextResponse.json({ ok: true })
-    const { error } = await supabase
-      .from('notification_reads')
-      .upsert(
-        ids.map(id => ({ user_id: user.id, notification_id: id, dismissed: true })),
-        { onConflict: 'user_id,notification_id' }
-      )
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    try {
+      await dismiss(user.id, ids)
+    } catch (err) {
+      return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+    }
     return NextResponse.json({ ok: true })
   }
 
   const id = searchParams.get('id')
   if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 })
 
-  const { error } = await supabase
-    .from('notification_reads')
-    .upsert(
-      { user_id: user.id, notification_id: id, dismissed: true },
-      { onConflict: 'user_id,notification_id' }
-    )
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  try {
+    await dismiss(user.id, [id])
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
   return NextResponse.json({ ok: true })
 }
 
@@ -163,56 +160,57 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Missing notification_id' }, { status: 400 })
   }
 
-  const supabase = createServiceClient()
-
   // Verify this notification belongs to this user's dept
   if (user.role === 'department' && user.departmentId) {
-    const { data: notif } = await supabase
-      .from('notifications')
-      .select('recipient_dept_id')
-      .eq('id', notification_id)
-      .maybeSingle()
+    const [notif] = await sql<{ recipient_dept_id: string | null }[]>`
+      select recipient_dept_id from notifications where id = ${notification_id} limit 1
+    `
 
     if (!notif || notif.recipient_dept_id !== user.departmentId) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
   }
 
-  const { data, error } = await supabase
-    .from('evaluation_reports')
-    .insert({
-      notification_id,
-      reporter_dept_id: user.departmentId ?? null,
-      reason: reason ?? null,
-    })
-    .select()
-    .single()
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  let data: { id: string }
+  try {
+    ;[data] = await sql<{ id: string }[]>`
+      insert into evaluation_reports (notification_id, reporter_dept_id, reason)
+      values (${notification_id}, ${user.departmentId ?? null}, ${reason ?? null})
+      returning *
+    `
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 
   // Notify admin/leadership about this report
-  const [{ data: notif }, { data: reporterDept }] = await Promise.all([
-    supabase.from('notifications').select('data').eq('id', notification_id).maybeSingle(),
+  const [[notif], [reporterDept]] = await Promise.all([
+    sql<{ data: Record<string, string> | null }[]>`
+      select data from notifications where id = ${notification_id} limit 1
+    `,
     user.departmentId
-      ? supabase.from('departments').select('name').eq('id', user.departmentId).maybeSingle()
-      : Promise.resolve({ data: null }),
+      ? sql<{ name: string }[]>`select name from departments where id = ${user.departmentId} limit 1`
+      : Promise.resolve([] as { name: string }[]),
   ])
 
   // Notify the evaluator (dept A) first — they decide whether to accept or reject.
   // Only if they reject does the report escalate to admin.
-  const evalDeptId = (notif?.data as Record<string, string> | null)?.evaluator_dept_id
+  const evalDeptId = notif?.data?.evaluator_dept_id
   if (evalDeptId) {
-    await supabase.from('notifications').insert({
-      type: 'report_request',
-      recipient_dept_id: evalDeptId,
-      data: {
-        ...(notif?.data ?? {}),
-        reporter_dept_id: user.departmentId,
-        reporter_dept_name: reporterDept?.name ?? '',
-        reason: reason ?? '',
-        report_id: data.id,
-      },
-    })
+    const requestData = {
+      ...(notif?.data ?? {}),
+      reporter_dept_id: user.departmentId,
+      reporter_dept_name: reporterDept?.name ?? '',
+      reason: reason ?? '',
+      report_id: data.id,
+    }
+    try {
+      await sql`
+        insert into notifications (type, recipient_dept_id, data)
+        values ('report_request', ${evalDeptId}, ${sql.json(requestData)})
+      `
+    } catch (err) {
+      console.error('[notifications] report_request insert failed:', errorMessage(err))
+    }
   }
 
   return NextResponse.json({ ok: true })

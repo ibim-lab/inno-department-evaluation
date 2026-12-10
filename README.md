@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Next.js-16-black?logo=next.js&logoColor=white" alt="Next.js" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white" alt="React" />
   <img src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" alt="TypeScript" />
-  <img src="https://img.shields.io/badge/Supabase-PostgreSQL-3ECF8E?logo=supabase&logoColor=white" alt="Supabase" />
+  <img src="https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL" />
   <img src="https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white" alt="Tailwind CSS" />
 </p>
 
@@ -92,7 +92,7 @@ The system supports two geographic regions (**Miền Bắc / Miền Nam**) with 
 | Framework | [Next.js 16](https://nextjs.org/) — App Router, Server Components, Server Actions |
 | UI | React 19, Tailwind CSS v4, Lucide React |
 | Auth | [NextAuth v5](https://authjs.dev/) — OTP email login via [Resend](https://resend.com/) |
-| Database | [Supabase](https://supabase.com/) (PostgreSQL) |
+| Database | PostgreSQL 17 (self-hosted on Coolify), accessed via [postgres.js](https://github.com/porsager/postgres) |
 | User sync | Google Sheets API (service account) |
 | Export | JSZip, custom HTML / XLS generation |
 | Language | TypeScript 5 |
@@ -104,7 +104,7 @@ The system supports two geographic regions (**Miền Bắc / Miền Nam**) with 
 ### Prerequisites
 
 - Node.js 18+
-- A [Supabase](https://supabase.com/) project
+- A PostgreSQL 15+ database (production: Coolify; local: `docker run -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:17`)
 - A [Resend](https://resend.com/) account for OTP emails
 - A Google Cloud service account with Sheets API enabled (for user sync)
 
@@ -121,10 +121,9 @@ npm install
 Create `.env.local` at the project root:
 
 ```env
-# ── Supabase ──────────────────────────────────────────────────────────
-NEXT_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon-key>
-SUPABASE_SERVICE_ROLE_KEY=<service-role-key>
+# ── PostgreSQL ────────────────────────────────────────────────────────
+DATABASE_URL=postgres://postgres:<password>@<host>:5432/postgres?sslmode=require
+DATABASE_POOL_MAX=5                  # optional, connections per server instance
 
 # ── NextAuth ──────────────────────────────────────────────────────────
 AUTH_SECRET=<random-secret>          # openssl rand -base64 32
@@ -145,6 +144,17 @@ NEXT_PUBLIC_COMPANY_LOGO_URL=https://your-cdn.com/logo.png
 
 > `service-account.json` is git-ignored. Never commit credentials.
 
+### Database
+
+Create the schema on an empty database:
+
+```bash
+psql "$DATABASE_URL" -f db/schema.sql
+```
+
+`db/schema.sql` is the current schema (generated from the last Supabase backup).
+New schema changes should be added as SQL files and applied with `psql`.
+
 ### Run
 
 ```bash
@@ -163,7 +173,28 @@ npm start
 
 ## Deployment
 
-The easiest path is [Vercel](https://vercel.com) — import the repo, add environment variables in project settings, and deploy. For self-hosted deployments, set the same env vars on your server and run `npm run build && npm start`.
+The app runs on [Vercel](https://vercel.com); PostgreSQL runs on a Coolify server.
+
+1. **Coolify** → New Resource → Database → PostgreSQL 17. Set a strong password,
+   enable **Make it publicly available** (pick a public port) and enable **SSL**.
+   Allow that port in the server firewall (ideally only from Vercel / trusted IPs).
+2. Copy the *Public URL* and append `?sslmode=require`, e.g.
+   `postgres://postgres:<pw>@<server-ip>:<port>/postgres?sslmode=require`.
+3. **Vercel** → Project → Settings → Environment Variables: set `DATABASE_URL`
+   (and remove the old `NEXT_PUBLIC_SUPABASE_*` / `SUPABASE_SERVICE_ROLE_KEY`). Redeploy.
+
+#### Migrating data from a Supabase backup
+
+Supabase backups (`db_cluster-*.backup.gz`) are full-cluster dumps containing
+Supabase-internal schemas. Extract only the app's `public` schema and data:
+
+```bash
+node scripts/extract-supabase-dump.mjs db_cluster-XX.backup.gz db-restore/restore.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db-restore/restore.sql
+```
+
+(`db-restore/` is git-ignored because it contains real data.) Without a local
+`psql`, use Docker: `docker run --rm -i postgres:17 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 < db-restore/restore.sql`.
 
 ---
 
@@ -182,9 +213,9 @@ src/
 │   ├── login/                # OTP authentication
 │   └── actions/              # Server actions (period selection…)
 ├── auth.ts                   # NextAuth configuration
-├── middleware.ts              # Route protection
+├── proxy.ts                  # Route protection (Next 16 proxy, Node runtime)
 └── lib/
-    ├── supabase/             # SSR + browser Supabase clients
+    ├── db.ts                 # PostgreSQL connection (postgres.js)
     ├── google-sheets.ts      # Sheets API client
     └── selected-period.ts    # Cookie-based active period helper
 ```

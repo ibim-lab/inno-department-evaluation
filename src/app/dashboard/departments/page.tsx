@@ -1,25 +1,25 @@
 import { redirect } from 'next/navigation'
 import { auth } from '@/auth'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql } from '@/lib/db'
 import DepartmentsClient, { type Department } from './DepartmentsClient'
 
 export default async function DepartmentsPage() {
   const session = await auth()
   if (!session || !['super_admin', 'leadership'].includes(session.user.role)) redirect('/dashboard')
 
-  const supabase = createServiceClient()
-
-  const [{ data: deptsData }, { data: userCounts }] = await Promise.all([
-    supabase.from('departments').select('id, name, code, region').order('name'),
-    supabase.from('users').select('department_id').not('department_id', 'is', null),
+  const [deptsData, userCounts] = await Promise.all([
+    sql<{ id: string; name: string; code: string | null; region: string | null }[]>`
+      select id, name, code, region from departments order by name
+    `,
+    sql<{ department_id: string }[]>`select department_id from users where department_id is not null`,
   ])
 
   const countMap = new Map<string, number>()
-  for (const u of userCounts ?? []) {
+  for (const u of userCounts) {
     if (u.department_id) countMap.set(u.department_id, (countMap.get(u.department_id) ?? 0) + 1)
   }
 
-  const departments: Department[] = (deptsData ?? []).map(d => ({
+  const departments: Department[] = deptsData.map(d => ({
     ...d,
     userCount: countMap.get(d.id) ?? 0,
   }))

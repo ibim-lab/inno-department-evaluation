@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
-import { createServiceClient } from '@/lib/supabase/server'
-import { fetchRowsByIds } from '@/lib/supabase-pagination'
+import { sql } from '@/lib/db'
 
 const DEFAULT_REGION = 'Miền Bắc'
 
@@ -50,44 +49,48 @@ function computeScore(
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url)
-  const supabase = createServiceClient()
 
   if (searchParams.get('periods') === 'true') {
-    const { data } = await supabase
-      .from('evaluation_periods')
-      .select('id, quarter, year, status')
-      .order('year', { ascending: false })
-      .order('quarter', { ascending: false })
-    return NextResponse.json(data ?? [])
+    const data = await sql<{ id: string; quarter: number; year: number; status: string }[]>`
+      select id, quarter, year, status
+      from evaluation_periods
+      order by year desc, quarter desc
+    `.catch(() => [])
+    return NextResponse.json(data)
   }
 
   const periodId = searchParams.get('periodId')
   if (!periodId) return NextResponse.json({ error: 'Missing periodId' }, { status: 400 })
 
-  const [deptsResult, criteriaResult, evalsResult, autoScoresResult, overridesResult] = await Promise.all([
-    supabase.from('departments').select('id, name, code, region').order('name'),
-    supabase.from('criteria').select('id, weight, input_type, region').eq('period_id', periodId),
-    supabase.from('evaluations').select('id, target_id, total_score').eq('period_id', periodId).eq('status', 'submitted'),
-    supabase.from('auto_scores').select('dept_id, criteria_id, raw_score').eq('period_id', periodId),
-    supabase.from('score_overrides').select('dept_id, score').eq('period_id', periodId),
+  const [depts, criteriaRows, submitted, autoScores, overrides] = await Promise.all([
+    sql<{ id: string; name: string; code: string | null; region: string | null }[]>`
+      select id, name, code, region from departments order by name
+    `,
+    sql<Criterion[]>`
+      select id, weight, input_type, region from criteria where period_id = ${periodId}
+    `,
+    sql<Evaluation[]>`
+      select id, target_id, total_score from evaluations
+      where period_id = ${periodId} and status = 'submitted'
+    `,
+    sql<{ dept_id: string; criteria_id: string; raw_score: number }[]>`
+      select dept_id, criteria_id, raw_score from auto_scores where period_id = ${periodId}
+    `,
+    sql<{ dept_id: string; score: number }[]>`
+      select dept_id, score from score_overrides where period_id = ${periodId}
+    `,
   ])
 
-  const depts = deptsResult.data ?? []
-  const criteria: Criterion[] = (criteriaResult.data ?? []).map(c => ({ ...c, weight: Number(c.weight) }))
-  const submitted: Evaluation[] = evalsResult.data ?? []
-  const autoScores = autoScoresResult.data ?? []
-  const overrides = overridesResult.data ?? []
+  const criteria: Criterion[] = criteriaRows.map(c => ({ ...c, weight: Number(c.weight) }))
 
   const evalIds = submitted.map(e => e.id)
   let rawScores: Score[] = []
   if (evalIds.length > 0) {
-    rawScores = await fetchRowsByIds<Score>(
-      supabase,
-      'evaluation_scores',
-      'evaluation_id, criteria_id, raw_score',
-      'evaluation_id',
-      evalIds
-    )
+    rawScores = await sql<Score[]>`
+      select evaluation_id, criteria_id, raw_score
+      from evaluation_scores
+      where evaluation_id = any(${evalIds}::uuid[])
+    `
   }
 
   const autoScoreMap = new Map<string, Map<string, number>>()

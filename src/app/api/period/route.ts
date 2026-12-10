@@ -1,32 +1,26 @@
 import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql, errorMessage } from '@/lib/db'
 import { completionErrorMessage, getEvaluationCompletion } from '@/lib/evaluation-completion'
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url)
-  const supabase = createServiceClient()
 
-  if (searchParams.get('all') === 'true') {
-    const { data, error } = await supabase
-      .from('evaluation_periods')
-      .select('*')
-      .order('year', { ascending: false })
-      .order('quarter', { ascending: false })
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-    return NextResponse.json(data ?? [])
+  try {
+    if (searchParams.get('all') === 'true') {
+      const data = await sql`
+        select * from evaluation_periods order by year desc, quarter desc
+      `
+      return NextResponse.json(data)
+    }
+
+    const [data] = await sql`
+      select * from evaluation_periods order by year desc, quarter desc limit 1
+    `
+    return NextResponse.json(data ?? null)
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
   }
-
-  const { data, error } = await supabase
-    .from('evaluation_periods')
-    .select('*')
-    .order('year', { ascending: false })
-    .order('quarter', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json(data)
 }
 
 export async function POST(req: Request) {
@@ -36,39 +30,39 @@ export async function POST(req: Request) {
   }
 
   const body = await req.json()
-  const supabase = createServiceClient()
 
-  const { data, error } = await supabase
-    .from('evaluation_periods')
-    .insert({
+  let data: { id: string } & Record<string, unknown>
+  try {
+    const newPeriod = {
       quarter:    body.quarter,
       year:       body.year,
       start_date: body.start_date,
       end_date:   body.end_date,
       status:     body.status ?? 'draft',
       created_by: user.id,
-    })
-    .select()
-    .single()
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-
-  // Copy criteria from a previous period if requested
-  if (body.copy_criteria_from) {
-    let copyQuery = supabase
-      .from('criteria')
-      .select('code, name, notes, weight, input_type, auto_source, display_order, region')
-      .eq('period_id', body.copy_criteria_from)
-      .order('display_order')
-    if (body.copy_criteria_from_region) {
-      copyQuery = copyQuery.eq('region', body.copy_criteria_from_region) as typeof copyQuery
     }
-    const { data: sourceCriteria } = await copyQuery
+    const rows = await sql`
+      insert into evaluation_periods ${sql(newPeriod, 'quarter', 'year', 'start_date', 'end_date', 'status', 'created_by')}
+      returning *
+    `
+    data = rows[0] as { id: string } & Record<string, unknown>
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 
-    if (sourceCriteria && sourceCriteria.length > 0) {
-      await supabase.from('criteria').insert(
-        sourceCriteria.map(c => ({ ...c, period_id: data.id }))
-      )
+  // Copy criteria from a previous period if requested (best effort)
+  if (body.copy_criteria_from) {
+    try {
+      await sql`
+        insert into criteria (code, name, notes, weight, input_type, auto_source, display_order, region, period_id)
+        select code, name, notes, weight, input_type, auto_source, display_order, region, ${data.id}
+        from criteria
+        where period_id = ${body.copy_criteria_from}
+          ${body.copy_criteria_from_region ? sql`and region = ${body.copy_criteria_from_region}` : sql``}
+        order by display_order
+      `
+    } catch (err) {
+      console.error('[period] copy criteria failed:', errorMessage(err))
     }
   }
 
@@ -85,20 +79,19 @@ export async function DELETE(req: Request) {
   const id = searchParams.get('id')
   if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 })
 
-  const supabase = createServiceClient()
-
-  const { data: evals } = await supabase.from('evaluations').select('id').eq('period_id', id)
-  const evalIds = (evals ?? []).map(e => e.id)
-  if (evalIds.length > 0) {
-    await supabase.from('evaluation_scores').delete().in('evaluation_id', evalIds)
+  try {
+    await sql`
+      delete from evaluation_scores
+      where evaluation_id in (select id from evaluations where period_id = ${id})
+    `
+    await sql`delete from evaluations where period_id = ${id}`
+    await sql`delete from evaluation_matrix where period_id = ${id}`
+    await sql`delete from criteria where period_id = ${id}`
+    await sql`delete from matrix_commits where period_id = ${id}`
+    await sql`delete from evaluation_periods where id = ${id}`
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
   }
-  await supabase.from('evaluations').delete().eq('period_id', id)
-  await supabase.from('evaluation_matrix').delete().eq('period_id', id)
-  await supabase.from('criteria').delete().eq('period_id', id)
-  await supabase.from('matrix_commits').delete().eq('period_id', id)
-
-  const { error } = await supabase.from('evaluation_periods').delete().eq('id', id)
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   return NextResponse.json({ ok: true })
 }
 
@@ -112,19 +105,15 @@ export async function PUT(req: Request) {
   const { id, ...fields } = body
   if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 })
 
-  const supabase = createServiceClient()
-
   // Read previous status to detect transitions
-  const { data: previous } = await supabase
-    .from('evaluation_periods')
-    .select('status, quarter, year')
-    .eq('id', id)
-    .maybeSingle()
+  const [previous] = await sql<{ status: string; quarter: number; year: number }[]>`
+    select status, quarter, year from evaluation_periods where id = ${id} limit 1
+  `
 
   // Guard: all matrix assignments and all regional leadership evaluations must be submitted.
   if (fields.status === 'closed' && previous?.status !== 'closed') {
     try {
-      const completion = await getEvaluationCompletion(supabase, id)
+      const completion = await getEvaluationCompletion(id)
       if (completion.incomplete.length > 0) {
         const pairs = completion.incomplete
           .slice(0, 50)
@@ -149,16 +138,20 @@ export async function PUT(req: Request) {
 
   // Guard: block closing if any evaluation pair is not yet submitted
   if (fields.status === 'closed' && previous?.status !== 'closed') {
-    const [{ data: matrix }, { data: evaluations }, { data: departments }] = await Promise.all([
-      supabase.from('evaluation_matrix').select('evaluator_id, target_id').eq('period_id', id),
-      supabase.from('evaluations').select('evaluator_id, target_id, status').eq('period_id', id),
-      supabase.from('departments').select('id, name'),
+    const [matrix, evaluations, departments] = await Promise.all([
+      sql<{ evaluator_id: string; target_id: string }[]>`
+        select evaluator_id, target_id from evaluation_matrix where period_id = ${id}
+      `,
+      sql<{ evaluator_id: string; target_id: string; status: string }[]>`
+        select evaluator_id, target_id, status from evaluations where period_id = ${id}
+      `,
+      sql<{ id: string; name: string }[]>`select id, name from departments`,
     ])
 
-    const deptMap = new Map((departments ?? []).map(d => [d.id as string, d.name as string]))
-    const evalsArr = evaluations ?? []
+    const deptMap = new Map(departments.map(d => [d.id, d.name]))
+    const evalsArr = evaluations
 
-    const incomplete = (matrix ?? []).filter(m => {
+    const incomplete = matrix.filter(m => {
       const match = evalsArr.find(
         e => e.evaluator_id === m.evaluator_id && e.target_id === m.target_id
       )
@@ -176,32 +169,38 @@ export async function PUT(req: Request) {
     }
   }
 
-  const { data, error } = await supabase
-    .from('evaluation_periods')
-    .update(fields)
-    .eq('id', id)
-    .select()
-    .single()
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  let data: { quarter: number; year: number } & Record<string, unknown>
+  try {
+    const columns = Object.keys(fields)
+    const rows = await sql<({ quarter: number; year: number } & Record<string, unknown>)[]>`
+      ${columns.length > 0
+        ? sql`update evaluation_periods set ${sql(fields, columns)} where id = ${id} returning *`
+        : sql`select * from evaluation_periods where id = ${id}`}
+    `
+    if (!rows[0]) return NextResponse.json({ error: 'Period not found' }, { status: 500 })
+    data = rows[0]
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 
   // Fire broadcast notifications on status transitions
   const prevStatus = previous?.status
   const newStatus  = fields.status
   const periodLabel = `Quý ${data.quarter} · ${data.year}`
 
-  if (prevStatus !== 'active' && newStatus === 'active') {
-    await supabase.from('notifications').insert({
-      type: 'period_started',
-      recipient_dept_id: null,
-      data: { period_id: id, period_label: periodLabel },
-    })
-  } else if (prevStatus !== 'closed' && newStatus === 'closed') {
-    await supabase.from('notifications').insert({
-      type: 'period_ended',
-      recipient_dept_id: null,
-      data: { period_id: id, period_label: periodLabel },
-    })
+  const broadcastType =
+    prevStatus !== 'active' && newStatus === 'active' ? 'period_started'
+    : prevStatus !== 'closed' && newStatus === 'closed' ? 'period_ended'
+    : null
+  if (broadcastType) {
+    try {
+      await sql`
+        insert into notifications (type, recipient_dept_id, data)
+        values (${broadcastType}, null, ${sql.json({ period_id: id, period_label: periodLabel })})
+      `
+    } catch (err) {
+      console.error('[period] notification insert failed:', errorMessage(err))
+    }
   }
 
   return NextResponse.json(data)

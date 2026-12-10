@@ -1,6 +1,6 @@
 import NextAuth from 'next-auth'
 import Credentials from 'next-auth/providers/credentials'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql } from '@/lib/db'
 import type { User } from 'next-auth'
 
 export type UserRole = 'super_admin' | 'leadership' | 'department'
@@ -31,24 +31,28 @@ declare module 'next-auth' {
 const isDev = process.env.NODE_ENV === 'development' || process.env.NEXT_PUBLIC_ENABLE_DEV_LOGIN === 'true'
 
 async function fetchDbUser(email: string): Promise<User | null> {
-  const supabase = createServiceClient()
-  const { data: user } = await supabase
-    .from('users')
-    .select('id, name, email, role, department_id, departments(name)')
-    .eq('email', email)
-    .maybeSingle()
+  const [user] = await sql<{
+    id: string
+    name: string
+    email: string
+    role: UserRole
+    department_id: string | null
+    department_name: string | null
+  }[]>`
+    select u.id, u.name, u.email, u.role, u.department_id, d.name as department_name
+    from users u
+    left join departments d on d.id = u.department_id
+    where u.email = ${email}
+    limit 1
+  `
   if (!user) return null
-  const deptRaw = user.departments
-  const dept = Array.isArray(deptRaw)
-    ? (deptRaw[0] as { name: string } | undefined)
-    : (deptRaw as { name: string } | null)
   return {
     id: user.id,
     name: user.name,
     email: user.email,
-    role: user.role as UserRole,
+    role: user.role,
     departmentId: user.department_id ?? null,
-    departmentName: dept?.name ?? null,
+    departmentName: user.department_name ?? null,
   }
 }
 
@@ -68,23 +72,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const email = (credentials.email as string).toLowerCase().trim()
         const code  = (credentials.code  as string).trim()
 
-        const supabase = createServiceClient()
-        const now = new Date().toISOString()
-
-        const { data: otp } = await supabase
-          .from('otp_codes')
-          .select('id, code')
-          .eq('email', email)
-          .eq('used', false)
-          .gt('expires_at', now)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle()
+        const [otp] = await sql<{ id: string; code: string }[]>`
+          select id, code
+          from otp_codes
+          where email = ${email} and used = false and expires_at > now()
+          order by created_at desc
+          limit 1
+        `
 
         if (!otp || otp.code !== code) return null
 
         // Consume the OTP so it cannot be reused
-        await supabase.from('otp_codes').update({ used: true }).eq('id', otp.id)
+        await sql`update otp_codes set used = true where id = ${otp.id}`
 
         return fetchDbUser(email)
       },

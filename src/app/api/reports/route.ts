@@ -1,6 +1,35 @@
 import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql, errorMessage } from '@/lib/db'
+
+type Json = Record<string, unknown>
+
+// Best-effort notification insert (failures are logged, never block the request)
+async function notify(type: string, recipientDeptId: string | null, data: Json) {
+  try {
+    await sql`
+      insert into notifications (type, recipient_dept_id, data)
+      values (${type}, ${recipientDeptId}, ${sql.json(data as Parameters<typeof sql.json>[0])})
+    `
+  } catch (err) {
+    console.error('[reports] notification insert failed:', errorMessage(err))
+  }
+}
+
+async function fetchDepts(ids: string[]) {
+  if (ids.length === 0) return []
+  return sql<{ id: string; name: string }[]>`
+    select id, name from departments where id = any(${ids}::uuid[])
+  `
+}
+
+async function removeMatrixPair(periodId: string, a: string, b: string) {
+  await sql`
+    delete from evaluation_matrix
+    where period_id = ${periodId}
+      and ((evaluator_id = ${a} and target_id = ${b}) or (evaluator_id = ${b} and target_id = ${a}))
+  `
+}
 
 // GET /api/reports — admin/leadership only
 export async function GET(req: Request) {
@@ -9,23 +38,27 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const supabase = createServiceClient()
-
-  const { data, error } = await supabase
-    .from('evaluation_reports')
-    .select(`
-      id,
-      reason,
-      created_at,
-      reporter_dept_id,
-      notification_id,
-      reporter:departments!reporter_dept_id(id, name, code),
-      notification:notifications!notification_id(id, data)
-    `)
-    .order('created_at', { ascending: false })
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json(data ?? [])
+  try {
+    const data = await sql`
+      select
+        r.id,
+        r.reason,
+        r.created_at,
+        r.reporter_dept_id,
+        r.notification_id,
+        case when d.id is null then null
+             else json_build_object('id', d.id, 'name', d.name, 'code', d.code) end as reporter,
+        case when n.id is null then null
+             else json_build_object('id', n.id, 'data', n.data) end as notification
+      from evaluation_reports r
+      left join departments d on d.id = r.reporter_dept_id
+      left join notifications n on n.id = r.notification_id
+      order by r.created_at desc
+    `
+    return NextResponse.json(data)
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 }
 
 // PATCH /api/reports
@@ -46,14 +79,10 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 })
   }
 
-  const supabase = createServiceClient()
-
   // Fetch the report_request notification to get context
-  const { data: notif } = await supabase
-    .from('notifications')
-    .select('data, recipient_dept_id')
-    .eq('id', notification_id)
-    .maybeSingle()
+  const [notif] = await sql<{ data: unknown; recipient_dept_id: string | null }[]>`
+    select data, recipient_dept_id from notifications where id = ${notification_id} limit 1
+  `
 
   if (!notif || notif.recipient_dept_id !== user.departmentId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -68,60 +97,31 @@ export async function PATCH(req: Request) {
   if (action === 'accept') {
     // Remove both matrix directions between the two departments
     if (evaluator_id && reporter_id && period_id) {
-      await supabase
-        .from('evaluation_matrix')
-        .delete()
-        .eq('period_id', period_id)
-        .or(
-          `and(evaluator_id.eq.${evaluator_id},target_id.eq.${reporter_id}),` +
-          `and(evaluator_id.eq.${reporter_id},target_id.eq.${evaluator_id})`
-        )
+      await removeMatrixPair(period_id, evaluator_id, reporter_id)
     }
 
     // Delete the report
     if (report_id) {
-      await supabase.from('evaluation_reports').delete().eq('id', report_id)
+      await sql`delete from evaluation_reports where id = ${report_id}`
     }
 
     // Fetch names for notifications
-    const deptIds = [reporter_id, evaluator_id].filter(Boolean)
-    const { data: depts } = deptIds.length
-      ? await supabase.from('departments').select('id, name').in('id', deptIds)
-      : { data: [] }
-    const deptName = (id: string) => (depts ?? []).find(d => d.id === id)?.name ?? 'Phòng ban'
+    const depts = await fetchDepts([reporter_id, evaluator_id].filter(Boolean))
+    const deptName = (id: string) => depts.find(d => d.id === id)?.name ?? 'Phòng ban'
 
     if (reporter_id) {
-      await supabase.from('notifications').insert({
-        type: 'report_resolved',
-        recipient_dept_id: reporter_id,
-        data: { action: 'approve', role: 'reporter', source: 'evaluator', reporter_dept_name: deptName(reporter_id), evaluator_dept_name: deptName(evaluator_id) },
-      })
+      await notify('report_resolved', reporter_id, { action: 'approve', role: 'reporter', source: 'evaluator', reporter_dept_name: deptName(reporter_id), evaluator_dept_name: deptName(evaluator_id) })
     }
-    await supabase.from('notifications').insert({
-      type: 'report_resolved',
-      recipient_dept_id: evaluator_id,
-      data: { action: 'approve', role: 'evaluator', source: 'evaluator', reporter_dept_name: deptName(reporter_id ?? ''), evaluator_dept_name: deptName(evaluator_id) },
-    })
+    await notify('report_resolved', evaluator_id, { action: 'approve', role: 'evaluator', source: 'evaluator', reporter_dept_name: deptName(reporter_id ?? ''), evaluator_dept_name: deptName(evaluator_id) })
   } else {
     // Reject: escalate to admin + notify reporter
-    await supabase.from('notifications').insert({
-      type: 'report_submitted',
-      recipient_dept_id: null,
-      data: { ...nd, escalated: 'true' },
-    })
+    await notify('report_submitted', null, { ...nd, escalated: 'true' })
 
-    const deptIds = [reporter_id, evaluator_id].filter(Boolean) as string[]
-    const { data: depts } = deptIds.length
-      ? await supabase.from('departments').select('id, name').in('id', deptIds)
-      : { data: [] }
-    const deptNameR = (id: string) => (depts ?? []).find(d => d.id === id)?.name ?? 'Phòng ban'
+    const depts = await fetchDepts([reporter_id, evaluator_id].filter(Boolean) as string[])
+    const deptNameR = (id: string) => depts.find(d => d.id === id)?.name ?? 'Phòng ban'
 
     if (reporter_id) {
-      await supabase.from('notifications').insert({
-        type: 'report_resolved',
-        recipient_dept_id: reporter_id,
-        data: { action: 'reject', role: 'reporter', source: 'evaluator', reporter_dept_name: deptNameR(reporter_id), evaluator_dept_name: deptNameR(evaluator_id) },
-      })
+      await notify('report_resolved', reporter_id, { action: 'reject', role: 'reporter', source: 'evaluator', reporter_dept_name: deptNameR(reporter_id), evaluator_dept_name: deptNameR(evaluator_id) })
     }
   }
 
@@ -145,66 +145,47 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 })
   }
 
-  const supabase = createServiceClient()
-
   // Fetch report + linked notification data before deleting
-  const { data: report } = await supabase
-    .from('evaluation_reports')
-    .select('reporter_dept_id, notification:notifications!notification_id(data)')
-    .eq('id', id)
-    .maybeSingle()
+  const [report] = await sql<{ reporter_dept_id: string; notification_data: Record<string, string> | null }[]>`
+    select r.reporter_dept_id, n.data as notification_data
+    from evaluation_reports r
+    left join notifications n on n.id = r.notification_id
+    where r.id = ${id}
+    limit 1
+  `
 
-  const notifData = (report?.notification as unknown as { data: Record<string, string> } | null)?.data ?? {}
+  const notifData: Record<string, string> = report?.notification_data ?? {}
   const evaluator_id: string | undefined = notifData.evaluator_dept_id
   const reporter_id: string | undefined = report?.reporter_dept_id
   const period_id: string | undefined = notifData.period_id
 
   if (action === 'approve' && evaluator_id && reporter_id && period_id) {
-    await supabase
-      .from('evaluation_matrix')
-      .delete()
-      .eq('period_id', period_id)
-      .or(
-        `and(evaluator_id.eq.${evaluator_id},target_id.eq.${reporter_id}),` +
-        `and(evaluator_id.eq.${reporter_id},target_id.eq.${evaluator_id})`
-      )
+    await removeMatrixPair(period_id, evaluator_id, reporter_id)
   }
 
   // Fetch dept names for notification text
-  const deptIds = [reporter_id, evaluator_id].filter(Boolean) as string[]
-  const { data: depts } = deptIds.length
-    ? await supabase.from('departments').select('id, name').in('id', deptIds)
-    : { data: [] }
+  const depts = await fetchDepts([reporter_id, evaluator_id].filter(Boolean) as string[])
 
   const deptName = (id: string | undefined) =>
-    depts?.find(d => d.id === id)?.name ?? 'Phòng ban'
+    depts.find(d => d.id === id)?.name ?? 'Phòng ban'
 
   const reporterName  = deptName(reporter_id)
   const evaluatorName = deptName(evaluator_id) ?? notifData.evaluator_dept_name ?? 'Phòng ban'
 
   // Notify reporter
   if (reporter_id) {
-    await supabase.from('notifications').insert({
-      type: 'report_resolved',
-      recipient_dept_id: reporter_id,
-      data: { action, role: 'reporter', source: 'admin', reporter_dept_name: reporterName, evaluator_dept_name: evaluatorName },
-    })
+    await notify('report_resolved', reporter_id, { action, role: 'reporter', source: 'admin', reporter_dept_name: reporterName, evaluator_dept_name: evaluatorName })
   }
 
   // Notify evaluator (reportee)
   if (evaluator_id) {
-    await supabase.from('notifications').insert({
-      type: 'report_resolved',
-      recipient_dept_id: evaluator_id,
-      data: { action, role: 'evaluator', source: 'admin', reporter_dept_name: reporterName, evaluator_dept_name: evaluatorName },
-    })
+    await notify('report_resolved', evaluator_id, { action, role: 'evaluator', source: 'admin', reporter_dept_name: reporterName, evaluator_dept_name: evaluatorName })
   }
 
-  const { error } = await supabase
-    .from('evaluation_reports')
-    .delete()
-    .eq('id', id)
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  try {
+    await sql`delete from evaluation_reports where id = ${id}`
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
   return NextResponse.json({ ok: true })
 }

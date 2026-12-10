@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql, errorMessage } from '@/lib/db'
 
 // POST /api/departments/reorder
 // Body: [{ id: string, display_order: number }, ...]
@@ -15,24 +15,16 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Expected array of { id, display_order }' }, { status: 400 })
   }
 
-  const supabase = createServiceClient()
-
-  // Update each dept's display_order individually (Supabase JS doesn't support bulk UPDATE with different values)
   const updates = body as Array<{ id: string; display_order: number }>
-  const errors: string[] = []
 
-  await Promise.all(
-    updates.map(async ({ id, display_order }) => {
-      const { error } = await supabase
-        .from('departments')
-        .update({ display_order })
-        .eq('id', id)
-      if (error) errors.push(error.message)
+  try {
+    await sql.begin(async (tx) => {
+      for (const { id, display_order } of updates) {
+        await tx`update departments set display_order = ${display_order} where id = ${id}`
+      }
     })
-  )
-
-  if (errors.length > 0) {
-    return NextResponse.json({ error: errors.join('; ') }, { status: 500 })
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
   }
 
   return NextResponse.json({ ok: true })

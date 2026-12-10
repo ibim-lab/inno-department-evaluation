@@ -53,3 +53,8 @@ AGENTS.md
 .claude/
 # Added by code-review-graph
 .code-review-graph/
+
+# database backups / restore files (contain real data)
+db-restore/
+*.backup.gz
+*.backup*.gz

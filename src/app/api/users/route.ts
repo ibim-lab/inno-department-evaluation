@@ -1,23 +1,47 @@
 import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql, errorMessage } from '@/lib/db'
+
+type UserRow = {
+  id: string
+  name: string
+  email: string
+  role: string
+  department_id: string | null
+  region: string | null
+  departments: { id: string; name: string; code: string | null } | null
+}
 
 function adminOnly(user: Awaited<ReturnType<typeof getAuthUser>>) {
   return !user || !['super_admin', 'leadership'].includes(user.role)
+}
+
+// Same shape as the former PostgREST select:
+// 'id, name, email, role, department_id, region, departments(id, name, code)'
+function selectUsers(where: ReturnType<typeof sql>) {
+  return sql<UserRow[]>`
+    select
+      u.id, u.name, u.email, u.role, u.department_id, u.region,
+      case when d.id is null then null
+           else json_build_object('id', d.id, 'name', d.name, 'code', d.code)
+      end as departments
+    from users u
+    left join departments d on d.id = u.department_id
+    ${where}
+    order by u.name
+  `
 }
 
 export async function GET(req: Request) {
   const user = await getAuthUser(req)
   if (adminOnly(user)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-  const supabase = createServiceClient()
-  const { data, error } = await supabase
-    .from('users')
-    .select('id, name, email, role, department_id, region, departments(id, name, code)')
-    .order('name')
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json(data ?? [])
+  try {
+    const data = await selectUsers(sql``)
+    return NextResponse.json(data)
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 }
 
 export async function POST(req: Request) {
@@ -31,15 +55,17 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Thiếu thông tin bắt buộc' }, { status: 400 })
   }
 
-  const supabase = createServiceClient()
-  const { data, error } = await supabase
-    .from('users')
-    .insert({ name, email, role, department_id: department_id || null, region: region || 'Miền Bắc' })
-    .select('id, name, email, role, department_id, region, departments(id, name, code)')
-    .single()
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json(data, { status: 201 })
+  try {
+    const [created] = await sql<{ id: string }[]>`
+      insert into users (name, email, role, department_id, region)
+      values (${name}, ${email}, ${role}, ${department_id || null}, ${region || 'Miền Bắc'})
+      returning id
+    `
+    const [data] = await selectUsers(sql`where u.id = ${created.id}`)
+    return NextResponse.json(data, { status: 201 })
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 }
 
 export async function PUT(req: Request) {
@@ -50,18 +76,20 @@ export async function PUT(req: Request) {
   const { id, name, email, role, department_id, region } = body
   if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 })
 
-  const updates: Record<string, unknown> = { name, email, role, department_id: department_id || null, region: region || 'Miền Bắc' }
-
-  const supabase = createServiceClient()
-  const { data, error } = await supabase
-    .from('users')
-    .update(updates)
-    .eq('id', id)
-    .select('id, name, email, role, department_id, region, departments(id, name, code)')
-    .single()
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json(data)
+  try {
+    const [updated] = await sql<{ id: string }[]>`
+      update users
+      set name = ${name}, email = ${email}, role = ${role},
+          department_id = ${department_id || null}, region = ${region || 'Miền Bắc'}
+      where id = ${id}
+      returning id
+    `
+    if (!updated) return NextResponse.json({ error: 'User not found' }, { status: 500 })
+    const [data] = await selectUsers(sql`where u.id = ${updated.id}`)
+    return NextResponse.json(data)
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 }
 
 export async function DELETE(req: Request) {
@@ -76,8 +104,10 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ error: 'Không thể xóa tài khoản đang đăng nhập' }, { status: 400 })
   }
 
-  const supabase = createServiceClient()
-  const { error } = await supabase.from('users').delete().eq('id', id)
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  try {
+    await sql`delete from users where id = ${id}`
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
   return NextResponse.json({ ok: true })
 }

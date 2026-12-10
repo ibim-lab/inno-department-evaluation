@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql, errorMessage } from '@/lib/db'
 
 // GET /api/evaluate?periodId=&evaluatorId=
 export async function GET(req: Request) {
@@ -15,29 +15,29 @@ export async function GET(req: Request) {
   const canManageAll = user.role === 'super_admin' || user.role === 'leadership'
   const evaluatorId = canManageAll ? requestedEvaluatorId : user.departmentId
 
-  const supabase = createServiceClient()
-
-  let query = supabase
-    .from('evaluations')
-    .select('id, evaluator_id, target_id, status, total_score, submitted_at')
-    .eq('period_id', periodId)
-
-  if (evaluatorId) query = query.eq('evaluator_id', evaluatorId)
-
-  const { data: evaluations, error } = await query
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-
-  const evalIds = (evaluations ?? []).map(e => e.id)
-  let scores: object[] = []
-  if (evalIds.length > 0) {
-    const { data } = await supabase
-      .from('evaluation_scores')
-      .select('evaluation_id, criteria_id, raw_score, note')
-      .in('evaluation_id', evalIds)
-    scores = data ?? []
+  let evaluations: { id: string }[]
+  try {
+    evaluations = await sql<{ id: string }[]>`
+      select id, evaluator_id, target_id, status, total_score, submitted_at
+      from evaluations
+      where period_id = ${periodId}
+        ${evaluatorId ? sql`and evaluator_id = ${evaluatorId}` : sql``}
+    `
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
   }
 
-  return NextResponse.json({ evaluations: evaluations ?? [], scores })
+  const evalIds = evaluations.map(e => e.id)
+  let scores: object[] = []
+  if (evalIds.length > 0) {
+    scores = await sql`
+      select evaluation_id, criteria_id, raw_score, note
+      from evaluation_scores
+      where evaluation_id = any(${evalIds}::uuid[])
+    `
+  }
+
+  return NextResponse.json({ evaluations, scores })
 }
 
 // POST /api/evaluate — save draft or submit
@@ -66,31 +66,25 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const supabase = createServiceClient()
-
   // Block writes on closed periods
-  const { data: periodCheck } = await supabase
-    .from('evaluation_periods')
-    .select('status')
-    .eq('id', period_id)
-    .maybeSingle()
+  const [periodCheck] = await sql<{ status: string }[]>`
+    select status from evaluation_periods where id = ${period_id} limit 1
+  `
   if (user.role === 'department') {
-    const { data: assignment } = await supabase
-      .from('evaluation_matrix')
-      .select('id')
-      .eq('period_id', period_id)
-      .eq('evaluator_id', evaluator_id)
-      .eq('target_id', target_id)
-      .maybeSingle()
+    const [assignment] = await sql<{ id: string }[]>`
+      select id from evaluation_matrix
+      where period_id = ${period_id} and evaluator_id = ${evaluator_id} and target_id = ${target_id}
+      limit 1
+    `
     if (!assignment) {
       return NextResponse.json({ error: 'Phòng ban chỉ được đánh giá các nhóm trong ma trận đã phân công.' }, { status: 403 })
     }
   }
 
   if (user.role === 'leadership') {
-    const [{ data: leader }, { data: targetDept }] = await Promise.all([
-      supabase.from('users').select('region').eq('id', user.id).maybeSingle(),
-      supabase.from('departments').select('region').eq('id', target_id).maybeSingle(),
+    const [[leader], [targetDept]] = await Promise.all([
+      sql<{ region: string | null }[]>`select region from users where id = ${user.id} limit 1`,
+      sql<{ region: string | null }[]>`select region from departments where id = ${target_id} limit 1`,
     ])
     const leaderRegion = leader?.region ?? 'Miền Bắc'
     const targetRegion = targetDept?.region ?? 'Miền Bắc'
@@ -110,25 +104,32 @@ export async function POST(req: Request) {
     total_score = totalWeight > 0 ? weightedSum / totalWeight : 0
   }
 
-  const { data: evaluation, error: evalError } = await supabase
-    .from('evaluations')
-    .upsert(
-      {
-        period_id,
-        evaluator_id,
-        target_id,
-        submitted_by: user.id,
-        status: submit ? 'submitted' : 'draft',
-        total_score: submit ? total_score : null,
-        submitted_at: submit ? new Date().toISOString() : null,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'period_id,evaluator_id,target_id' }
-    )
-    .select()
-    .single()
-
-  if (evalError) return NextResponse.json({ error: evalError.message }, { status: 500 })
+  let evaluation: { id: string } & Record<string, unknown>
+  try {
+    const row = {
+      period_id,
+      evaluator_id,
+      target_id,
+      submitted_by: user.id,
+      status: submit ? 'submitted' : 'draft',
+      total_score: submit ? total_score : null,
+      submitted_at: submit ? new Date().toISOString() : null,
+      updated_at: new Date().toISOString(),
+    }
+    const rows = await sql`
+      insert into evaluations ${sql(row, 'period_id', 'evaluator_id', 'target_id', 'submitted_by', 'status', 'total_score', 'submitted_at', 'updated_at')}
+      on conflict (period_id, evaluator_id, target_id) do update set
+        submitted_by = excluded.submitted_by,
+        status       = excluded.status,
+        total_score  = excluded.total_score,
+        submitted_at = excluded.submitted_at,
+        updated_at   = excluded.updated_at
+      returning *
+    `
+    evaluation = rows[0] as { id: string } & Record<string, unknown>
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+  }
 
   if (Array.isArray(scores) && scores.length > 0) {
     const scoreRows = scores
@@ -142,11 +143,20 @@ export async function POST(req: Request) {
         updated_at: new Date().toISOString(),
       }))
 
-    const { error: scoresError } = await supabase
-      .from('evaluation_scores')
-      .upsert(scoreRows, { onConflict: 'evaluation_id,criteria_id' })
-
-    if (scoresError) return NextResponse.json({ error: scoresError.message }, { status: 500 })
+    if (scoreRows.length > 0) {
+      try {
+        await sql`
+          insert into evaluation_scores ${sql(scoreRows, 'evaluation_id', 'criteria_id', 'raw_score', 'weighted_score', 'note', 'updated_at')}
+          on conflict (evaluation_id, criteria_id) do update set
+            raw_score      = excluded.raw_score,
+            weighted_score = excluded.weighted_score,
+            note           = excluded.note,
+            updated_at     = excluded.updated_at
+        `
+      } catch (err) {
+        return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+      }
+    }
   }
 
   return NextResponse.json({ evaluation })

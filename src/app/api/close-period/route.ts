@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql } from '@/lib/db'
 import { completionErrorMessage, getEvaluationCompletion } from '@/lib/evaluation-completion'
-import { fetchRowsByIds } from '@/lib/supabase-pagination'
 
 const DEFAULT_REGION = 'Miền Bắc'
 
@@ -18,10 +17,8 @@ export async function GET(req: Request) {
   const periodId = searchParams.get('periodId')
   if (!periodId) return NextResponse.json({ error: 'Missing periodId' }, { status: 400 })
 
-  const supabase = createServiceClient()
-
   try {
-    const completion = await getEvaluationCompletion(supabase, periodId)
+    const completion = await getEvaluationCompletion(periodId)
     if (completion.incomplete.length > 0) {
       const pairs = completion.incomplete
         .slice(0, 50)
@@ -43,22 +40,27 @@ export async function GET(req: Request) {
     )
   }
 
+  type Row = Record<string, unknown>
   const [
-    { data: period },
-    { data: criteria },
-    { data: departments },
-    { data: matrix },
-    { data: evaluations },
-    { data: autoScores },
-    { data: leaders },
+    [period],
+    criteria,
+    departments,
+    matrix,
+    evaluations,
+    autoScores,
+    leaders,
   ] = await Promise.all([
-    supabase.from('evaluation_periods').select('*').eq('id', periodId).maybeSingle(),
-    supabase.from('criteria').select('*').eq('period_id', periodId).order('display_order'),
-    supabase.from('departments').select('*').order('name'),
-    supabase.from('evaluation_matrix').select('*').eq('period_id', periodId),
-    supabase.from('evaluations').select('*').eq('period_id', periodId),
-    supabase.from('auto_scores').select('*').eq('period_id', periodId),
-    supabase.from('users').select('id, region').eq('role', 'leadership'),
+    sql<Row[]>`select * from evaluation_periods where id = ${periodId} limit 1`,
+    sql<({ id: string; input_type: string; weight: unknown; region: string | null } & Row)[]>`
+      select * from criteria where period_id = ${periodId} order by display_order
+    `,
+    sql<{ id: string; name: string; code: string | null; region: string | null }[]>`select * from departments order by name`,
+    sql<{ target_id: string }[]>`select * from evaluation_matrix where period_id = ${periodId}`,
+    sql<{ id: string; status: string; target_id: string }[]>`select * from evaluations where period_id = ${periodId}`,
+    sql<({ dept_id: string; criteria_id: string; raw_score: unknown } & Row)[]>`
+      select * from auto_scores where period_id = ${periodId}
+    `,
+    sql<{ id: string; region: string | null }[]>`select id, region from users where role = 'leadership'`,
   ])
 
   if (!period) return NextResponse.json({ error: 'Period not found' }, { status: 404 })
@@ -75,13 +77,9 @@ export async function GET(req: Request) {
   const evalIds = submittedEvals.map((e: { id: string }) => e.id)
   let evalScores: Record<string, unknown>[] = []
   if (evalIds.length > 0) {
-    evalScores = await fetchRowsByIds<Record<string, unknown>>(
-      supabase,
-      'evaluation_scores',
-      '*',
-      'evaluation_id',
-      evalIds
-    )
+    evalScores = await sql<Record<string, unknown>[]>`
+      select * from evaluation_scores where evaluation_id = any(${evalIds}::uuid[])
+    `
   }
 
   const autoScoreMap = new Map<string, Map<string, number>>()
@@ -171,10 +169,8 @@ export async function POST(req: Request) {
   const { periodId } = body as { periodId: string }
   if (!periodId) return NextResponse.json({ error: 'Missing periodId' }, { status: 400 })
 
-  const supabase = createServiceClient()
-
   try {
-    const completion = await getEvaluationCompletion(supabase, periodId)
+    const completion = await getEvaluationCompletion(periodId)
     if (completion.incomplete.length > 0) {
       const pairs = completion.incomplete
         .slice(0, 50)
@@ -197,16 +193,13 @@ export async function POST(req: Request) {
   }
 
   // Remove operational/notification data (not needed for results)
-  await supabase.from('notification_reads').delete().not('id', 'is', null)
-  await supabase.from('evaluation_reports').delete().not('id', 'is', null)
-  await supabase.from('notifications').delete().not('id', 'is', null)
-  await supabase.from('evaluation_matrix').delete().eq('period_id', periodId)
+  await sql`delete from notification_reads`
+  await sql`delete from evaluation_reports`
+  await sql`delete from notifications`
+  await sql`delete from evaluation_matrix where period_id = ${periodId}`
 
   // Mark the period as closed — keeps all result data intact
-  await supabase
-    .from('evaluation_periods')
-    .update({ status: 'closed' })
-    .eq('id', periodId)
+  await sql`update evaluation_periods set status = 'closed' where id = ${periodId}`
 
   return NextResponse.json({ ok: true })
 }

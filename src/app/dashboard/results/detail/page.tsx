@@ -1,7 +1,6 @@
 import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
-import { createServiceClient } from '@/lib/supabase/server'
-import { fetchRowsByIds } from '@/lib/supabase-pagination'
+import { sql } from '@/lib/db'
 import DetailClient from './DetailClient'
 import type { CriterionInfo, EvaluatorEntry, TargetData } from './DetailClient'
 
@@ -19,14 +18,11 @@ export default async function ResultsDetailPage({
   const myDeptId = session.user.departmentId ?? null
   const myUserId = session.user.id
 
-  const supabase = createServiceClient()
-
-  const { data: periodsData } = await supabase
-    .from('evaluation_periods')
-    .select('id, quarter, year, status')
-    .order('year', { ascending: false })
-    .order('quarter', { ascending: false })
-  const periods = periodsData ?? []
+  const periods = await sql<{ id: string; quarter: number; year: number; status: string }[]>`
+    select id, quarter, year, status
+    from evaluation_periods
+    order by year desc, quarter desc
+  `
 
   if (periods.length === 0) {
     return (
@@ -65,48 +61,54 @@ export default async function ResultsDetailPage({
   let myRegion: string | null = null
 
   const [criteriaResult, deptsResult, evalsResult, autoScoresResult, leadersResult] = await Promise.all([
-    supabase.from('criteria').select('id, code, name, weight, region, input_type').eq('period_id', period.id).order('display_order'),
-    supabase.from('departments').select('id, name, code, region').order('name'),
-    supabase
-      .from('evaluations')
-      .select('id, evaluator_id, target_id, total_score')
-      .eq('period_id', period.id)
-      .eq('status', 'submitted'),
-    supabase.from('auto_scores').select('dept_id, criteria_id, raw_score').eq('period_id', period.id),
-    supabase.from('users').select('id, name').eq('role', 'leadership'),
+    sql<{ id: string; code: string | null; name: string; weight: number; region: string | null; input_type: string | null }[]>`
+      select id, code, name, weight, region, input_type
+      from criteria where period_id = ${period.id}
+      order by display_order
+    `,
+    sql<{ id: string; name: string; code: string | null; region: string | null }[]>`
+      select id, name, code, region from departments order by name
+    `,
+    sql<{ id: string; evaluator_id: string; target_id: string; total_score: number | null }[]>`
+      select id, evaluator_id, target_id, total_score
+      from evaluations
+      where period_id = ${period.id} and status = 'submitted'
+    `,
+    sql<{ dept_id: string; criteria_id: string; raw_score: number | null }[]>`
+      select dept_id, criteria_id, raw_score from auto_scores where period_id = ${period.id}
+    `,
+    sql<{ id: string; name: string }[]>`select id, name from users where role = 'leadership'`,
   ])
 
-  const criteria: CriterionInfo[] = (criteriaResult.data ?? []).map(c => ({
+  const criteria: CriterionInfo[] = criteriaResult.map(c => ({
     id: c.id, code: c.code, name: c.name, weight: Number(c.weight), region: c.region ?? null,
     input_type: (c.input_type as 'manual' | 'auto') ?? 'manual',
   }))
 
   // Build auto score map: dept_id → criteria_id → raw_score
   const autoScoreMap = new Map<string, { criteriaId: string; rawScore: number | null }[]>()
-  for (const row of autoScoresResult.data ?? []) {
+  for (const row of autoScoresResult) {
     if (!autoScoreMap.has(row.dept_id)) autoScoreMap.set(row.dept_id, [])
     autoScoreMap.get(row.dept_id)!.push({ criteriaId: row.criteria_id, rawScore: row.raw_score })
   }
-  const depts = deptsResult.data ?? []
-  const leaderById = new Map((leadersResult.data ?? []).map(l => [l.id as string, l.name as string]))
+  const depts = deptsResult
+  const leaderById = new Map(leadersResult.map(l => [l.id, l.name]))
 
   // Derive department user's region from their dept record
   if (role === 'department' && myDeptId) {
     myRegion = depts.find(d => d.id === myDeptId)?.region ?? 'Miền Bắc'
   }
-  const submitted = evalsResult.data ?? []
+  const submitted = evalsResult
 
   // Fetch all scores for submitted evaluations
   const evalIds = submitted.map(e => e.id)
   let rawScores: { evaluation_id: string; criteria_id: string; raw_score: number | null; weighted_score: number | null }[] = []
   if (evalIds.length > 0) {
-    rawScores = await fetchRowsByIds<{ evaluation_id: string; criteria_id: string; raw_score: number | null; weighted_score: number | null }>(
-      supabase,
-      'evaluation_scores',
-      'evaluation_id, criteria_id, raw_score, weighted_score',
-      'evaluation_id',
-      evalIds
-    )
+    rawScores = [...await sql<{ evaluation_id: string; criteria_id: string; raw_score: number | null; weighted_score: number | null }[]>`
+      select evaluation_id, criteria_id, raw_score, weighted_score
+      from evaluation_scores
+      where evaluation_id = any(${evalIds}::uuid[])
+    `]
   }
 
   // Group submitted evaluations by target, then by evaluator

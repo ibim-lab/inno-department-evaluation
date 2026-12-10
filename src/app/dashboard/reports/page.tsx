@@ -1,6 +1,6 @@
 import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
-import { createServiceClient } from '@/lib/supabase/server'
+import { sql } from '@/lib/db'
 import ReportsClient, { type Report } from './ReportsClient'
 
 export default async function ReportsPage() {
@@ -11,20 +11,22 @@ export default async function ReportsPage() {
     redirect('/dashboard')
   }
 
-  const supabase = createServiceClient()
+  const data = await sql<Report[]>`
+    select
+      r.id,
+      r.reason,
+      r.created_at,
+      r.reporter_dept_id,
+      r.notification_id,
+      case when d.id is null then null
+           else json_build_object('id', d.id, 'name', d.name, 'code', d.code) end as reporter,
+      case when n.id is null then null
+           else json_build_object('id', n.id, 'data', n.data) end as notification
+    from evaluation_reports r
+    left join departments d on d.id = r.reporter_dept_id
+    left join notifications n on n.id = r.notification_id
+    order by r.created_at desc
+  `
 
-  const { data } = await supabase
-    .from('evaluation_reports')
-    .select(`
-      id,
-      reason,
-      created_at,
-      reporter_dept_id,
-      notification_id,
-      reporter:departments!reporter_dept_id(id, name, code),
-      notification:notifications!notification_id(id, data)
-    `)
-    .order('created_at', { ascending: false })
-
-  return <ReportsClient initialReports={(data ?? []) as unknown as Report[]} />
+  return <ReportsClient initialReports={[...data]} />
 }
