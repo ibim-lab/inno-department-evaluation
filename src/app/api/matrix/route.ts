@@ -76,17 +76,21 @@ export async function POST(req: Request) {
   }
 
   // Validate upper-triangle: evaluator must have strictly lower display_order than target
-  const deptRows = await sql<{ id: string; display_order: number; name: string }[]>`
-    select id, display_order, name
+  const deptRows = await sql<{ id: string; display_order: number; name: string; is_active: boolean }[]>`
+    select id, display_order, name, is_active
     from departments
     where id = any(${[evaluator_id, target_id]}::uuid[])
-  `.catch(() => [] as { id: string; display_order: number; name: string }[])
+  `.catch(() => [] as { id: string; display_order: number; name: string; is_active: boolean }[])
 
   const evaluatorDept = deptRows.find(d => d.id === evaluator_id)
   const targetDept    = deptRows.find(d => d.id === target_id)
 
   if (!evaluatorDept || !targetDept) {
     return NextResponse.json({ error: 'Invalid department ids' }, { status: 400 })
+  }
+
+  if (action === 'add' && (!evaluatorDept.is_active || !targetDept.is_active)) {
+    return NextResponse.json({ error: 'Đơn vị đã ngừng hoạt động, không thể thêm vào ma trận.' }, { status: 400 })
   }
 
   // Use the same sort key as the client: (display_order ASC, name ASC)
@@ -97,7 +101,7 @@ export async function POST(req: Request) {
 
   if (evalIsAfter) {
     return NextResponse.json(
-      { error: 'Chỉ có thể chọn phòng ban có thứ tự cao hơn trong ma trận' },
+      { error: 'Chỉ có thể chọn đơn vị có thứ tự cao hơn trong ma trận' },
       { status: 400 }
     )
   }

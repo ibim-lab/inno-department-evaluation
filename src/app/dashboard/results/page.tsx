@@ -1,6 +1,7 @@
 import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
 import { sql } from '@/lib/db'
+import { activeDepartments, departmentsForPeriod, departmentsWithData, leadersForPeriod } from '@/lib/org'
 import ResultsClient from './ResultsClient'
 import type { DeptResult, CriterionInfo } from './ResultsClient'
 
@@ -109,12 +110,6 @@ export default async function ResultsPage({
     activeQuarter = latest?.quarter ?? null
   }
 
-  // Shared queries
-  const [depts, leaders] = await Promise.all([
-    sql<DeptRow[]>`select id, name, code, region from departments order by name`,
-    sql<{ id: string; region: string | null }[]>`select id, region from users where role = 'leadership'`,
-  ])
-
   let results: DeptResult[]
   let criteria: CriterionWithRegion[]
   let totalSubmitted: number
@@ -122,6 +117,8 @@ export default async function ResultsPage({
   let periodStatus: string
   let activePeriodId: string | null = null
   let initialOverrides: Record<string, Record<string, number>> = {}
+  let usesConvertedScores = false
+  let depts: DeptRow[] = []
   const maxScore = 100
 
   if (activeQuarter !== null) {
@@ -137,6 +134,9 @@ export default async function ResultsPage({
     }
 
     activePeriodId = period.id
+
+    const leaders = await leadersForPeriod(period)
+    depts = await departmentsForPeriod(period)
 
     const [criteriaResult, matrixResult, evalsResult] = await Promise.all([
       sql<Omit<CriteriaRow, 'period_id'>[]>`
@@ -226,13 +226,13 @@ export default async function ResultsPage({
     criteria       = []
     periodLabel    = `Năm ${activeYear}`
     periodStatus   = yearPeriods.every(p => p.status === 'closed') ? 'closed'
-      : yearPeriods.some(p => p.status === 'active') ? 'active' : 'draft'
+      : yearPeriods.some(p => p.status === 'open') ? 'open' : 'draft'
 
     if (yearPeriods.length === 0) {
       results = []
       totalSubmitted = 0
     } else {
-      const [yCritRes, yEvalsRes, yAutoRes, yOverridesRes] = await Promise.all([
+      const [yCritRes, yEvalsRes, yAutoRes, yOverridesRes, yConvertedRes] = await Promise.all([
         sql<Pick<CriteriaRow, 'id' | 'weight' | 'input_type' | 'period_id' | 'region'>[]>`
           select id, weight, input_type, period_id, region
           from criteria where period_id = any(${yearPeriodIds}::uuid[])
@@ -249,7 +249,29 @@ export default async function ResultsPage({
           select dept_id, score, period_id
           from score_overrides where period_id = any(${yearPeriodIds}::uuid[])
         `,
+        sql<{ dept_id: string; score: number; period_id: string }[]>`
+          select dept_id, score, period_id
+          from converted_scores where period_id = any(${yearPeriodIds}::uuid[])
+        `,
       ])
+
+      // A year whose earlier quarters were converted to a new structure is
+      // ranked by the current (active) units only. Otherwise every unit that
+      // took part in the year is listed, plus the active ones.
+      usesConvertedScores = yConvertedRes.length > 0
+      if (usesConvertedScores) {
+        depts = [...await activeDepartments()]
+      } else {
+        const [withData, active] = await Promise.all([departmentsWithData(yearPeriodIds), activeDepartments()])
+        const byId = new Map([...active, ...withData].map(d => [d.id, d]))
+        depts = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name))
+      }
+
+      const yConvertedMap = new Map<string, Map<string, number>>()
+      for (const cv of yConvertedRes) {
+        if (!yConvertedMap.has(cv.period_id)) yConvertedMap.set(cv.period_id, new Map())
+        yConvertedMap.get(cv.period_id)!.set(cv.dept_id, Number(cv.score))
+      }
 
       totalSubmitted = yEvalsRes.length
       const yEvalIds = yEvalsRes.map(e => e.id)
@@ -274,6 +296,7 @@ export default async function ResultsPage({
 
       for (const yp of yearPeriods) {
         const periodOverrides = yOverrideMap.get(yp.id)
+        const periodConverted = yConvertedMap.get(yp.id)
         const pCrit  = yCritRes
           .filter(c => c.period_id === yp.id)
           .map(c => ({
@@ -296,6 +319,12 @@ export default async function ResultsPage({
 
         const deptMap = new Map<string, number | null>()
         for (const dept of depts) {
+          // A converted score is the unit's official result for a quarter
+          // evaluated under the previous structure.
+          if (periodConverted?.has(dept.id)) {
+            deptMap.set(dept.id, periodConverted.get(dept.id)!)
+            continue
+          }
           // Use imported override score as the final result if available
           if (periodOverrides?.has(dept.id)) {
             deptMap.set(dept.id, periodOverrides.get(dept.id)!)
@@ -362,6 +391,7 @@ export default async function ResultsPage({
       myRegion={myRegion}
       periodId={activePeriodId}
       initialOverrides={initialOverrides}
+      usesConvertedScores={usesConvertedScores}
     />
   )
 }

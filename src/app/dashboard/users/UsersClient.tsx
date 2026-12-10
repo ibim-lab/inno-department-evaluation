@@ -1,12 +1,13 @@
 'use client'
 
 import { useState, useTransition, useMemo } from 'react'
-import { UserPlus, Pencil, Trash2, X, Search, Download } from 'lucide-react'
+import { UserPlus, Pencil, Trash2, X, Search, Download, Lock } from 'lucide-react'
 
 export interface Department {
   id: string
   name: string
   code: string | null
+  is_active: boolean
 }
 
 export interface AppUser {
@@ -16,13 +17,14 @@ export interface AppUser {
   role: 'super_admin' | 'leadership' | 'department'
   department_id: string | null
   region: string | null
+  is_active: boolean
   departments: { id: string; name: string; code: string | null } | null
 }
 
 const ROLE_LABEL: Record<AppUser['role'], string> = {
   super_admin: 'Quản trị viên',
   leadership:  'Ban lãnh đạo',
-  department:  'Phòng ban',
+  department:  'Đơn vị',
 }
 
 type ModalMode = 'add' | 'edit'
@@ -33,9 +35,10 @@ interface FormState {
   role: AppUser['role']
   department_id: string
   region: string
+  is_active: boolean
 }
 
-const EMPTY_FORM: FormState = { name: '', email: '', role: 'department', department_id: '', region: 'Miền Bắc' }
+const EMPTY_FORM: FormState = { name: '', email: '', role: 'department', department_id: '', region: 'Miền Bắc', is_active: true }
 
 function UserModal({
   mode,
@@ -52,15 +55,18 @@ function UserModal({
 }) {
   const [form, setForm] = useState<FormState>(() =>
     mode === 'edit' && user
-      ? { name: user.name, email: user.email, role: user.role, department_id: user.department_id ?? '', region: user.region ?? 'Miền Bắc' }
+      ? { name: user.name, email: user.email, role: user.role, department_id: user.department_id ?? '', region: user.region ?? 'Miền Bắc', is_active: user.is_active }
       : EMPTY_FORM
   )
   const [error, setError] = useState('')
   const [isPending, startTransition] = useTransition()
 
-  function set(key: keyof FormState, val: string) {
+  function set(key: keyof FormState, val: string | boolean) {
     setForm(f => ({ ...f, [key]: val }))
   }
+
+  // Only active units can be picked, plus the user's current unit if it was retired.
+  const unitOptions = departments.filter(d => d.is_active || d.id === form.department_id)
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -77,7 +83,10 @@ function UserModal({
         department_id: form.department_id || null,
         region: form.region || 'Miền Bắc',
       }
-      if (mode === 'edit' && user) body.id = user.id
+      if (mode === 'edit' && user) {
+        body.id = user.id
+        body.is_active = form.is_active
+      }
 
       const res = await fetch('/api/users', {
         method: mode === 'add' ? 'POST' : 'PUT',
@@ -128,7 +137,7 @@ function UserModal({
             <div className="um-field">
               <label className="um-label">Vai trò <span className="um-req">*</span></label>
               <select className="um-input" value={form.role} onChange={e => set('role', e.target.value as AppUser['role'])}>
-                <option value="department">Phòng ban</option>
+                <option value="department">Đơn vị</option>
                 <option value="leadership">Ban lãnh đạo</option>
                 <option value="super_admin">Quản trị viên</option>
               </select>
@@ -145,18 +154,31 @@ function UserModal({
 
           {needsDept && (
             <div className="um-field">
-              <label className="um-label">Phòng ban</label>
+              <label className="um-label">Đơn vị</label>
               <select
                 className="um-input"
                 value={form.department_id}
                 onChange={e => set('department_id', e.target.value)}
               >
                 <option value="">— Không có —</option>
-                {departments.map(d => (
-                  <option key={d.id} value={d.id}>{d.name}{d.code ? ` (${d.code})` : ''}</option>
+                {unitOptions.map(d => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}{d.code ? ` (${d.code})` : ''}{d.is_active ? '' : ' — ngừng hoạt động'}
+                  </option>
                 ))}
               </select>
             </div>
+          )}
+
+          {mode === 'edit' && (
+            <label className="um-check">
+              <input
+                type="checkbox"
+                checked={form.is_active}
+                onChange={e => set('is_active', e.target.checked)}
+              />
+              <span>Tài khoản đang hoạt động (bỏ chọn để khóa, không cho đăng nhập)</span>
+            </label>
           )}
 
           {error && <div className="um-error">{error}</div>}
@@ -188,11 +210,16 @@ export default function UsersClient({
   const [regionFilter, setRegionFilter] = useState<'all' | 'Miền Bắc' | 'Miền Nam'>('all')
   const [modal, setModal] = useState<{ mode: ModalMode; user: AppUser | null } | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [showLocked, setShowLocked] = useState(false)
   const [isPending, startTransition] = useTransition()
+
+  const lockedCount = useMemo(() => users.filter(u => !u.is_active).length, [users])
+  const activeUsers = useMemo(() => users.filter(u => u.is_active), [users])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return users.filter(u => {
+      if (!showLocked && !u.is_active) return false
       const matchRole   = roleFilter === 'all' || u.role === roleFilter
       const matchRegion = regionFilter === 'all' || (u.region ?? 'Miền Bắc') === regionFilter
       const matchSearch = !q ||
@@ -202,16 +229,17 @@ export default function UsersClient({
         (u.departments?.code ?? '').toLowerCase().includes(q)
       return matchRole && matchRegion && matchSearch
     })
-  }, [users, search, roleFilter, regionFilter])
+  }, [users, search, roleFilter, regionFilter, showLocked])
 
   const counts = useMemo(() => ({
-    total: users.length,
-    super_admin: users.filter(u => u.role === 'super_admin').length,
-    leadership:  users.filter(u => u.role === 'leadership').length,
-    department:  users.filter(u => u.role === 'department').length,
-  }), [users])
+    total: activeUsers.length,
+    super_admin: activeUsers.filter(u => u.role === 'super_admin').length,
+    leadership:  activeUsers.filter(u => u.role === 'leadership').length,
+    department:  activeUsers.filter(u => u.role === 'department').length,
+  }), [activeUsers])
 
   const regionCounts = useMemo(() => {
+    const users = activeUsers
     const relevant = users.filter(u => u.role === 'leadership' || u.role === 'department')
     return {
       north: {
@@ -225,7 +253,7 @@ export default function UsersClient({
         department: users.filter(u => u.role === 'department'  && u.region === 'Miền Nam').length,
       },
     }
-  }, [users])
+  }, [activeUsers])
 
   function handleSaved(saved: AppUser) {
     setUsers(prev => {
@@ -240,13 +268,14 @@ export default function UsersClient({
   }
 
   function handleExportCSV() {
-    const headers = ['Họ và tên', 'Email', 'Vai trò', 'Phòng ban', 'Cơ sở']
+    const headers = ['Họ và tên', 'Email', 'Vai trò', 'Đơn vị', 'Cơ sở', 'Trạng thái']
     const rows = users.map(u => [
       u.name,
       u.email,
       ROLE_LABEL[u.role],
       u.departments?.name ?? '',
       u.region ?? 'Miền Bắc',
+      u.is_active ? 'Hoạt động' : 'Đã khóa',
     ])
     const csv = [headers, ...rows]
       .map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))
@@ -306,7 +335,7 @@ export default function UsersClient({
           onClick={() => setRoleFilter('department')}
         >
           <span className="ua-card-val">{counts.department}</span>
-          <span className="ua-card-lbl">Phòng ban</span>
+          <span className="ua-card-lbl">Đơn vị</span>
         </button>
       </div>
 
@@ -323,7 +352,7 @@ export default function UsersClient({
           </div>
           <div className="ua-region-detail">
             <span className="ua-region-pill ua-region-pill--amber">{regionCounts.north.leadership} lãnh đạo</span>
-            <span className="ua-region-pill ua-region-pill--blue">{regionCounts.north.department} phòng ban</span>
+            <span className="ua-region-pill ua-region-pill--blue">{regionCounts.north.department} đơn vị</span>
           </div>
         </button>
         <button
@@ -337,7 +366,7 @@ export default function UsersClient({
           </div>
           <div className="ua-region-detail">
             <span className="ua-region-pill ua-region-pill--amber">{regionCounts.south.leadership} lãnh đạo</span>
-            <span className="ua-region-pill ua-region-pill--blue">{regionCounts.south.department} phòng ban</span>
+            <span className="ua-region-pill ua-region-pill--blue">{regionCounts.south.department} đơn vị</span>
           </div>
         </button>
       </div>
@@ -348,7 +377,7 @@ export default function UsersClient({
           <Search size={13} className="ua-search-icon" />
           <input
             className="ua-search"
-            placeholder="Tìm theo tên, email, phòng ban…"
+            placeholder="Tìm theo tên, email, đơn vị…"
             value={search}
             onChange={e => setSearch(e.target.value)}
           />
@@ -360,6 +389,12 @@ export default function UsersClient({
         </div>
 
         <div className="ua-toolbar-right">
+          {lockedCount > 0 && (
+            <label className="ua-locked-toggle">
+              <input type="checkbox" checked={showLocked} onChange={e => setShowLocked(e.target.checked)} />
+              Hiện tài khoản đã khóa ({lockedCount})
+            </label>
+          )}
           <button className="ua-btn ua-btn--ghost" onClick={handleExportCSV} title="Xuất CSV">
             <Download size={13} />
             Xuất CSV
@@ -379,7 +414,7 @@ export default function UsersClient({
               <th className="ua-th">#</th>
               <th className="ua-th">Tên / Email</th>
               <th className="ua-th">Vai trò</th>
-              <th className="ua-th">Phòng ban</th>
+              <th className="ua-th">Đơn vị</th>
               <th className="ua-th">Cơ sở</th>
               <th className="ua-th ua-th--actions">Thao tác</th>
             </tr>
@@ -393,7 +428,7 @@ export default function UsersClient({
               </tr>
             ) : (
               filtered.map((u, i) => (
-                <tr key={u.id} className="ua-tr">
+                <tr key={u.id} className={`ua-tr${u.is_active ? '' : ' ua-tr--locked'}`}>
                   <td className="ua-td ua-td--num">{i + 1}</td>
                   <td className="ua-td">
                     <div className="ua-user-cell">
@@ -401,7 +436,10 @@ export default function UsersClient({
                         {u.name.charAt(0).toUpperCase()}
                       </div>
                       <div className="ua-user-info">
-                        <span className="ua-user-name">{u.name}</span>
+                        <span className="ua-user-name">
+                          {u.name}
+                          {!u.is_active && <span className="ua-locked-badge"><Lock size={9} /> Đã khóa</span>}
+                        </span>
                         <span className="ua-user-email">{u.email}</span>
                       </div>
                     </div>
@@ -583,6 +621,23 @@ export default function UsersClient({
         .ua-tr { border-bottom: 1px solid rgba(255,255,255,0.04); transition: background 0.1s; }
         .ua-tr:hover { background: rgba(255,255,255,0.025); }
         .ua-tr:last-child { border-bottom: none; }
+        .ua-tr--locked { opacity: 0.5; }
+        .ua-locked-badge {
+          display: inline-flex; align-items: center; gap: 3px; margin-left: 8px;
+          font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 6px;
+          color: #f87171; background: rgba(248,113,113,0.1); border: 1px solid rgba(248,113,113,0.25);
+          vertical-align: middle;
+        }
+        .ua-locked-toggle {
+          display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+          color: rgba(255,255,255,0.55); cursor: pointer; user-select: none;
+        }
+        [data-theme="light"] .ua-locked-toggle { color: rgba(0,0,0,0.6); }
+        .um-check {
+          display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.4;
+          color: rgba(255,255,255,0.7); cursor: pointer;
+        }
+        [data-theme="light"] .um-check { color: rgba(0,0,0,0.7); }
         .ua-td { padding: 11px 16px; vertical-align: middle; }
         .ua-td--num { width: 40px; font-size: 11px; color: rgba(255,255,255,0.2); text-align: center; }
         .ua-td--actions { text-align: right; white-space: nowrap; }

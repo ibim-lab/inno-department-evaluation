@@ -23,6 +23,7 @@ export default async function MatrixPage() {
   const depts = await sql<Department[]>`
     select id, name, code, display_order, region
     from departments
+    where is_active
     order by display_order asc, name asc
   `
 

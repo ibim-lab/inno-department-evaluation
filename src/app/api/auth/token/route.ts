@@ -29,7 +29,7 @@ export async function POST(req: Request) {
              d.name as department_name
       from users u
       left join departments d on d.id = u.department_id
-      where u.email = ${body.email as string}
+      where u.email = ${body.email as string} and u.is_active
       limit 1
     `
     user = rows[0]

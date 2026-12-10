@@ -64,6 +64,7 @@ interface Props {
   myRegion?: string | null;
   periodId: string | null;
   initialOverrides: Record<string, Record<string, number>>;
+  usesConvertedScores?: boolean;
 }
 
 function fmt(n: number | null, decimals = 2) {
@@ -150,7 +151,7 @@ export function generateHTML(
     ranked.length >= 1
       ? `
   <section class="podium-section">
-    <h2 class="section-title">Top Phòng Ban</h2>
+    <h2 class="section-title">Top Đơn vị</h2>
     <div class="podium-stage">
       ${podiumSlots
         .filter((s) => s.r != null)
@@ -382,7 +383,7 @@ footer::before{
   </div>
   <div class="header-content">
     <div>
-      <div class="report-title">Kết quả Đánh giá Phòng ban</div>
+      <div class="report-title">Kết quả Đánh giá Đơn vị</div>
       <div class="report-sub">Báo cáo tổng hợp chính thức &nbsp;·&nbsp; Xuất lúc ${now}</div>
     </div>
     <span class="period-pill">${periodLabel}</span>
@@ -395,7 +396,7 @@ footer::before{
   <div class="stats-grid">
     <div class="stat-card stat-card--crimson">
       <div class="stat-val">${results.length}</div>
-      <div class="stat-lbl">Phòng ban</div>
+      <div class="stat-lbl">Đơn vị</div>
     </div>
     <div class="stat-card stat-card--gold">
       <div class="stat-val" style="color:var(--gold)">${totalSubmitted}</div>
@@ -424,7 +425,7 @@ footer::before{
         <thead>
           <tr>
             <th style="width:44px;text-align:center">Hạng</th>
-            <th style="width:150px">Phòng ban</th>
+            <th style="width:150px">Đơn vị</th>
             <th style="width:90px">Điểm TB</th>
             <th style="width:70px;text-align:right">Điểm</th>
             <th style="width:50px;text-align:right">%</th>
@@ -440,7 +441,7 @@ footer::before{
 </div>
 
 <footer>
-  <span class="footer-brand">INNO JSC</span> &nbsp;·&nbsp; Hệ thống Đánh giá Phòng ban &nbsp;·&nbsp; ${periodLabel}
+  <span class="footer-brand">INNO JSC</span> &nbsp;·&nbsp; Hệ thống Đánh giá Đơn vị &nbsp;·&nbsp; ${periodLabel}
 </footer>
 
 </body>
@@ -479,7 +480,7 @@ export function generateXLS(
   rows.push(
     `<Row>${[
       "Hạng",
-      "Phòng ban",
+      "Đơn vị",
       "Điểm TB",
       "Tỷ lệ %",
       "Được đánh giá",
@@ -544,7 +545,7 @@ export function generateCSV(
 
   const header = [
     "Hạng",
-    "Phòng ban",
+    "Đơn vị",
     "Miền",
     "Điểm cuối cùng",
     "Tỷ lệ %",
@@ -608,6 +609,7 @@ export default function ResultsClient({
   myRegion = null,
   periodId,
   initialOverrides,
+  usesConvertedScores = false,
 }: Props) {
   const router = useRouter();
 
@@ -671,7 +673,7 @@ export default function ResultsClient({
       h.replace(/^"|"$/g, ""),
     );
     const deptIdx = header.findIndex(
-      (h) => normKey(h).includes("phong") || normKey(h) === "dept",
+      (h) => normKey(h).includes("phong") || normKey(h).includes("donvi") || normKey(h).includes("trungtam") || normKey(h) === "dept",
     );
     const scoreIdx = header.findIndex(
       (h) => normKey(h).includes("diem") || normKey(h) === "score",
@@ -995,11 +997,19 @@ export default function ResultsClient({
           </div>
         </div>
 
+        {activeQuarter === null && usesConvertedScores && (
+          <div className="rs-converted-note">
+            Xếp hạng theo cơ cấu đơn vị hiện tại. Các quý đánh giá theo cơ cấu
+            cũ dùng điểm quy đổi: điểm của phòng ban cũ chia theo số người
+            chuyển sang đơn vị mới.
+          </div>
+        )}
+
         {/* ── Empty state ── */}
         {displayResults.length === 0 && (
           <div className="rs-empty">
             {canManageAll
-              ? `Không có phòng ban nào thuộc ${regionFilter}.`
+              ? `Không có đơn vị nào thuộc ${regionFilter}.`
               : "Chưa có dữ liệu đánh giá nào được nộp trong kỳ này."}
           </div>
         )}
@@ -1007,7 +1017,7 @@ export default function ResultsClient({
         {/* ── Podium (top 3) ── */}
         {ranked.length >= 1 && (
           <div className="rs-podium-section">
-            <div className="rs-section-label">Top Phòng Ban</div>
+            <div className="rs-section-label">Top Đơn vị</div>
             <div className="rs-podium">
               {([1, 0, 2] as const).map((idx) => {
                 const r = ranked[idx];
@@ -1152,7 +1162,7 @@ export default function ResultsClient({
                 />
               </label>
               <p className="rs-modal-hint">
-                CSV cần cột <code>Phòng ban</code> và <code>điểm</code>
+                CSV cần cột <code>Đơn vị</code> (hoặc <code>Phòng ban</code>) và <code>điểm</code>
               </p>
               {importPreview.length > 0 && (
                 <div className="rs-modal-preview">
@@ -1165,7 +1175,7 @@ export default function ResultsClient({
                       <thead>
                         <tr>
                           <th>Tên trong CSV</th>
-                          <th>Phòng ban khớp</th>
+                          <th>Đơn vị khớp</th>
                           <th>Điểm</th>
                         </tr>
                       </thead>
@@ -1223,6 +1233,12 @@ const rsStyles = `
 
   .rs-root { display: flex; flex-direction: column; gap: 0; font-family: 'DM Sans', sans-serif; animation: rsFade 0.3s ease both; }
   @keyframes rsFade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+  .rs-converted-note {
+    font-size: 12px; line-height: 1.5; padding: 10px 14px; margin-bottom: 12px;
+    border-radius: 10px; border: 1px solid rgba(99,179,237,0.2);
+    background: rgba(99,179,237,0.06); color: rgba(255,255,255,0.6);
+  }
+  [data-theme="light"] .rs-converted-note { color: rgba(0,0,0,0.65); }
   .rs-empty { color: rgba(255,255,255,0.2); font-size: 13px; padding: 64px 0; text-align: center; font-family: 'DM Sans', sans-serif; }
 
   /* ── Header ── */

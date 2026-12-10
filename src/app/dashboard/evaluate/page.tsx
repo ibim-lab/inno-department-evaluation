@@ -58,7 +58,7 @@ export default async function EvaluatePage() {
         ${myRegion ? sql`and region = ${myRegion}` : sql``}
       order by display_order
     `,
-    sql<Department[]>`select id, name, code, region from departments order by name`,
+    sql<Department[]>`select id, name, code, region from departments where is_active order by name`,
   ])
 
   const depts = [...deptsResult]

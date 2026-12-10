@@ -1120,12 +1120,12 @@ export default function DataProcessingClient({
               const { result, unmatched } = parseTSheetBC(rows, departments)
               tsResults.push(result)
               addUnmatched(unmatched)
-              fileLines.push(`${file.name}: BC Timesheet — ${Object.keys(result).length} phòng ban`)
+              fileLines.push(`${file.name}: BC Timesheet — ${Object.keys(result).length} đơn vị`)
             } else {
               const { result, unmatched } = parseTimesheetFile(rows, departments)
               ccFiles.push({ label: monthLabel(file.name), result })
               addUnmatched(unmatched)
-              fileLines.push(`${file.name}: Chấm công — ${Object.keys(result).length} phòng ban`)
+              fileLines.push(`${file.name}: Chấm công — ${Object.keys(result).length} đơn vị`)
             }
           } catch (err) {
             throw new Error(`${file.name}: ${err instanceof Error ? err.message : String(err)}`)
@@ -1159,7 +1159,7 @@ export default function DataProcessingClient({
           }
         }
 
-        lines.push(`=== Điểm Timesheets (${Object.keys(scores).length} phòng ban) ===`)
+        lines.push(`=== Điểm Timesheets (${Object.keys(scores).length} đơn vị) ===`)
         Object.entries(scores)
           .sort((a, b) => b[1] - a[1])
           .forEach(([code, score]) => {
@@ -1232,7 +1232,7 @@ export default function DataProcessingClient({
       try {
         const text = await file.text()
         const { result, lines } = parseMktScoreCsv(text, departments)
-        if (Object.keys(result).length === 0) throw new Error('Không khớp được phòng ban nào. Kiểm tra lại mã trong cột "Nhóm".')
+        if (Object.keys(result).length === 0) throw new Error('Không khớp được đơn vị nào. Kiểm tra lại mã trong cột "Nhóm".')
         setMktImport(prev => ({ ...prev, processing: false, result, output: lines.join('\n') }))
       } catch (err) {
         setMktImport(prev => ({ ...prev, processing: false, output: `Lỗi: ${err instanceof Error ? err.message : String(err)}` }))
@@ -1256,7 +1256,7 @@ export default function DataProcessingClient({
       try {
         const text = await file.text()
         const { result, lines } = parseDaoTaoCsv(text, departments)
-        if (Object.keys(result).length === 0) throw new Error('Không khớp được phòng ban nào. Kiểm tra lại mã phòng ban trong CSV.')
+        if (Object.keys(result).length === 0) throw new Error('Không khớp được đơn vị nào. Kiểm tra lại mã đơn vị trong CSV.')
         setDaoTao(prev => ({
           ...prev,
           processing: false,

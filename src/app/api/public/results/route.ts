@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { sql } from '@/lib/db'
+import { departmentsForPeriod } from '@/lib/org'
 
 const DEFAULT_REGION = 'Miền Bắc'
 
@@ -62,10 +63,13 @@ export async function GET(req: Request) {
   const periodId = searchParams.get('periodId')
   if (!periodId) return NextResponse.json({ error: 'Missing periodId' }, { status: 400 })
 
+  const [period] = await sql<{ id: string; status: string }[]>`
+    select id, status from evaluation_periods where id = ${periodId} limit 1
+  `
+  if (!period) return NextResponse.json({ error: 'Period not found' }, { status: 404 })
+
   const [depts, criteriaRows, submitted, autoScores, overrides] = await Promise.all([
-    sql<{ id: string; name: string; code: string | null; region: string | null }[]>`
-      select id, name, code, region from departments order by name
-    `,
+    departmentsForPeriod(period),
     sql<Criterion[]>`
       select id, weight, input_type, region from criteria where period_id = ${periodId}
     `,

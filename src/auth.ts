@@ -30,6 +30,8 @@ declare module 'next-auth' {
 
 const isDev = process.env.NODE_ENV === 'development' || process.env.NEXT_PUBLIC_ENABLE_DEV_LOGIN === 'true'
 
+const SESSION_REFRESH_MS = 60_000
+
 async function fetchDbUser(email: string): Promise<User | null> {
   const [user] = await sql<{
     id: string
@@ -42,7 +44,7 @@ async function fetchDbUser(email: string): Promise<User | null> {
     select u.id, u.name, u.email, u.role, u.department_id, d.name as department_name
     from users u
     left join departments d on d.id = u.department_id
-    where u.email = ${email}
+    where u.email = ${email} and u.is_active
     limit 1
   `
   if (!user) return null
@@ -115,6 +117,31 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         token['role'] = user.role!
         token['departmentId'] = user.departmentId ?? null
         token['departmentName'] = user.departmentName ?? null
+        token['refreshedAt'] = Date.now()
+        return token
+      }
+
+      // Re-read the account at most once a minute so a role/unit change or a
+      // locked account takes effect without waiting for the session to expire.
+      const refreshedAt = Number(token['refreshedAt'] ?? 0)
+      if (token.sub && Date.now() - refreshedAt > SESSION_REFRESH_MS) {
+        const [row] = await sql<{
+          role: UserRole
+          department_id: string | null
+          department_name: string | null
+          is_active: boolean
+        }[]>`
+          select u.role, u.department_id, d.name as department_name, u.is_active
+          from users u
+          left join departments d on d.id = u.department_id
+          where u.id = ${token.sub}
+          limit 1
+        `
+        if (!row || !row.is_active) return null
+        token['role'] = row.role
+        token['departmentId'] = row.department_id ?? null
+        token['departmentName'] = row.department_name ?? null
+        token['refreshedAt'] = Date.now()
       }
       return token
     },

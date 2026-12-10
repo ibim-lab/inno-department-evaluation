@@ -282,11 +282,11 @@ function PublicResultsPage() {
 
         <div className="pr-hero">
           <div className="pr-hero-eyebrow">Kết quả chính thức</div>
-          <h1 className="pr-hero-title">Đánh giá Phòng ban</h1>
+          <h1 className="pr-hero-title">Đánh giá Đơn vị</h1>
           <div className="pr-hero-meta">
             <span className="pr-period-chip">{periodLabel}</span>
             {ranked.length > 0 && (
-              <span className="pr-count-chip">{ranked.length} phòng ban</span>
+              <span className="pr-count-chip">{ranked.length} đơn vị</span>
             )}
           </div>
         </div>
@@ -370,7 +370,7 @@ function PublicResultsPage() {
       <footer className="pr-footer">
         <span className="pr-footer-brand">INNO JSC</span>
         <span className="pr-footer-sep">·</span>
-        <span>Hệ thống Đánh giá Phòng ban</span>
+        <span>Hệ thống Đánh giá Đơn vị</span>
         <span className="pr-footer-sep">·</span>
         <span>{periodLabel}</span>
       </footer>

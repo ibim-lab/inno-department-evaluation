@@ -38,34 +38,34 @@ function NotifIcon({ type }: { type: Notification['type'] }) {
 function notifTitle(n: Notification): string {
   const d = n.data
   if (n.type === 'chosen_for_evaluation')
-    return `${d.evaluator_dept_name ?? 'Phòng ban khác'} đã chọn bạn để đánh giá`
+    return `${d.evaluator_dept_name ?? 'Đơn vị khác'} đã chọn bạn để đánh giá`
   if (n.type === 'evaluation_submitted')
-    return `Bạn vừa được đánh giá bởi ${d.evaluator_dept_name ?? 'một phòng ban'}`
+    return `Bạn vừa được đánh giá bởi ${d.evaluator_dept_name ?? 'một đơn vị'}`
   if (n.type === 'period_started')
     return `Kỳ đánh giá ${d.period_label ?? ''} đã bắt đầu`
   if (n.type === 'period_ended')
     return `Kỳ đánh giá ${d.period_label ?? ''} đã kết thúc`
   if (n.type === 'report_submitted')
-    return `Báo cáo từ ${d.reporter_dept_name ?? 'một phòng ban'} về ${d.evaluator_dept_name ?? '—'}`
+    return `Báo cáo từ ${d.reporter_dept_name ?? 'một đơn vị'} về ${d.evaluator_dept_name ?? '—'}`
   if (n.type === 'report_resolved') {
     const byAdmin = d.source === 'admin'
     if (d.role === 'reporter') {
       if (d.action === 'approve')
         return byAdmin
-          ? `Admin đã chấp thuận báo cáo của bạn — lựa chọn đánh giá của ${d.evaluator_dept_name ?? 'phòng ban kia'} đã bị gỡ`
-          : `${d.evaluator_dept_name ?? 'Phòng ban kia'} đã chấp nhận báo cáo — lựa chọn đánh giá đã được gỡ`
+          ? `Admin đã chấp thuận báo cáo của bạn — lựa chọn đánh giá của ${d.evaluator_dept_name ?? 'đơn vị kia'} đã bị gỡ`
+          : `${d.evaluator_dept_name ?? 'Đơn vị kia'} đã chấp nhận báo cáo — lựa chọn đánh giá đã được gỡ`
       if (d.action === 'reject')
-        return `Báo cáo của bạn với ${d.evaluator_dept_name ?? 'phòng ban kia'} đã bị từ chối, vui lòng liên hệ với Admin để được xử lí`
-      return `Admin đã đóng báo cáo của bạn với ${d.evaluator_dept_name ?? 'phòng ban kia'}`
+        return `Báo cáo của bạn với ${d.evaluator_dept_name ?? 'đơn vị kia'} đã bị từ chối, vui lòng liên hệ với Admin để được xử lí`
+      return `Admin đã đóng báo cáo của bạn với ${d.evaluator_dept_name ?? 'đơn vị kia'}`
     }
     if (d.action === 'approve')
       return byAdmin
-        ? `Admin đã gỡ lựa chọn đánh giá của bạn với ${d.reporter_dept_name ?? 'phòng ban kia'} theo báo cáo`
-        : `Bạn đã chấp nhận báo cáo — lựa chọn đánh giá với ${d.reporter_dept_name ?? 'phòng ban kia'} đã được gỡ`
-    return `Admin đã đóng báo cáo từ ${d.reporter_dept_name ?? 'phòng ban kia'} về lựa chọn của bạn`
+        ? `Admin đã gỡ lựa chọn đánh giá của bạn với ${d.reporter_dept_name ?? 'đơn vị kia'} theo báo cáo`
+        : `Bạn đã chấp nhận báo cáo — lựa chọn đánh giá với ${d.reporter_dept_name ?? 'đơn vị kia'} đã được gỡ`
+    return `Admin đã đóng báo cáo từ ${d.reporter_dept_name ?? 'đơn vị kia'} về lựa chọn của bạn`
   }
   if (n.type === 'report_request')
-    return `${d.reporter_dept_name ?? 'Phòng ban'} báo cáo về việc bạn chọn họ để đánh giá`
+    return `${d.reporter_dept_name ?? 'Đơn vị'} báo cáo về việc bạn chọn họ để đánh giá`
   return 'Thông báo'
 }
 

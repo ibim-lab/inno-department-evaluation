@@ -8,6 +8,7 @@ export interface Department {
   name: string
   code: string | null
   region: string | null
+  is_active: boolean
   userCount: number
 }
 
@@ -17,9 +18,10 @@ interface FormState {
   name: string
   code: string
   region: string
+  is_active: boolean
 }
 
-const EMPTY_FORM: FormState = { name: '', code: '', region: 'Miền Bắc' }
+const EMPTY_FORM: FormState = { name: '', code: '', region: 'Miền Bắc', is_active: true }
 
 function DeptModal({
   mode,
@@ -34,20 +36,20 @@ function DeptModal({
 }) {
   const [form, setForm] = useState<FormState>(() =>
     mode === 'edit' && dept
-      ? { name: dept.name, code: dept.code ?? '', region: dept.region ?? 'Miền Bắc' }
+      ? { name: dept.name, code: dept.code ?? '', region: dept.region ?? 'Miền Bắc', is_active: dept.is_active }
       : EMPTY_FORM
   )
   const [error, setError] = useState('')
   const [isPending, startTransition] = useTransition()
 
-  function set(key: keyof FormState, val: string) {
+  function set(key: keyof FormState, val: string | boolean) {
     setForm(f => ({ ...f, [key]: val }))
   }
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError('')
-    if (!form.name.trim()) { setError('Tên phòng ban là bắt buộc.'); return }
+    if (!form.name.trim()) { setError('Tên đơn vị là bắt buộc.'); return }
 
     startTransition(async () => {
       const body: Record<string, unknown> = {
@@ -55,7 +57,10 @@ function DeptModal({
         code: form.code.trim() || null,
         region: form.region || 'Miền Bắc',
       }
-      if (mode === 'edit' && dept) body.id = dept.id
+      if (mode === 'edit' && dept) {
+        body.id = dept.id
+        body.is_active = form.is_active
+      }
 
       const res = await fetch('/api/departments', {
         method: mode === 'add' ? 'POST' : 'PUT',
@@ -65,7 +70,7 @@ function DeptModal({
       const json = await res.json()
       if (!res.ok) { setError(json.error ?? 'Lỗi không xác định'); return }
 
-      onSaved({ ...json, userCount: dept?.userCount ?? 0, region: json.region ?? 'Miền Bắc' })
+      onSaved({ ...json, userCount: dept?.userCount ?? 0, region: json.region ?? 'Miền Bắc', is_active: json.is_active ?? true })
       onClose()
     })
   }
@@ -76,14 +81,14 @@ function DeptModal({
         <div className="dm-header">
           <div className="dm-header-left">
             <Building2 size={14} className="dm-header-icon" />
-            <span className="dm-title">{mode === 'add' ? 'Thêm phòng ban' : 'Chỉnh sửa phòng ban'}</span>
+            <span className="dm-title">{mode === 'add' ? 'Thêm đơn vị' : 'Chỉnh sửa đơn vị'}</span>
           </div>
           <button className="dm-close" onClick={onClose} aria-label="Đóng"><X size={15} /></button>
         </div>
 
         <form className="dm-form" onSubmit={handleSubmit} noValidate>
           <div className="dm-field">
-            <label className="dm-label">Tên phòng ban <span className="dm-req">*</span></label>
+            <label className="dm-label">Tên đơn vị <span className="dm-req">*</span></label>
             <input
               className="dm-input"
               value={form.name}
@@ -96,7 +101,7 @@ function DeptModal({
           <div className="dm-row">
             <div className="dm-field">
               <label className="dm-label">
-                Mã phòng ban
+                Mã đơn vị
                 <span className="dm-hint"> (tuỳ chọn)</span>
               </label>
               <input
@@ -117,12 +122,26 @@ function DeptModal({
             </div>
           </div>
 
+          {mode === 'edit' && (
+            <label className="dm-check">
+              <input
+                type="checkbox"
+                checked={form.is_active}
+                onChange={e => set('is_active', e.target.checked)}
+              />
+              <span>
+                Đang hoạt động. Bỏ chọn khi đơn vị đã giải thể hoặc sáp nhập: đơn vị sẽ
+                không xuất hiện trong ma trận, phiếu chấm và kỳ mới, nhưng vẫn giữ lịch sử điểm.
+              </span>
+            </label>
+          )}
+
           {error && <div className="dm-error">{error}</div>}
 
           <div className="dm-actions">
             <button type="button" className="dm-btn dm-btn--ghost" onClick={onClose} disabled={isPending}>Hủy</button>
             <button type="submit" className="dm-btn dm-btn--primary" disabled={isPending}>
-              {isPending ? 'Đang lưu…' : mode === 'add' ? 'Tạo phòng ban' : 'Lưu thay đổi'}
+              {isPending ? 'Đang lưu…' : mode === 'add' ? 'Tạo đơn vị' : 'Lưu thay đổi'}
             </button>
           </div>
         </form>
@@ -137,23 +156,28 @@ export default function DepartmentsClient({ initialDepartments }: { initialDepar
   const [regionFilter, setRegionFilter] = useState<'all' | 'Miền Bắc' | 'Miền Nam'>('all')
   const [modal, setModal] = useState<{ mode: ModalMode; dept: Department | null } | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [showRetired, setShowRetired] = useState(false)
   const [isPending, startTransition] = useTransition()
+
+  const activeDepartments = useMemo(() => departments.filter(d => d.is_active), [departments])
+  const retiredCount = departments.length - activeDepartments.length
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return departments.filter(d => {
+      if (!showRetired && !d.is_active) return false
       const matchRegion = regionFilter === 'all' || (d.region ?? 'Miền Bắc') === regionFilter
       const matchSearch = !q || d.name.toLowerCase().includes(q) || (d.code ?? '').toLowerCase().includes(q)
       return matchRegion && matchSearch
     })
-  }, [departments, search, regionFilter])
+  }, [departments, search, regionFilter, showRetired])
 
-  const totalUsers = useMemo(() => departments.reduce((s, d) => s + d.userCount, 0), [departments])
+  const totalUsers = useMemo(() => activeDepartments.reduce((s, d) => s + d.userCount, 0), [activeDepartments])
 
   const regionCounts = useMemo(() => ({
-    north: departments.filter(d => (d.region ?? 'Miền Bắc') === 'Miền Bắc').length,
-    south: departments.filter(d => d.region === 'Miền Nam').length,
-  }), [departments])
+    north: activeDepartments.filter(d => (d.region ?? 'Miền Bắc') === 'Miền Bắc').length,
+    south: activeDepartments.filter(d => d.region === 'Miền Nam').length,
+  }), [activeDepartments])
 
   function handleSaved(saved: Department) {
     setDepartments(prev => {
@@ -169,10 +193,10 @@ export default function DepartmentsClient({ initialDepartments }: { initialDepar
 
   function handleDelete(d: Department) {
     if (d.userCount > 0) {
-      alert(`Không thể xóa "${d.name}": có ${d.userCount} tài khoản đang thuộc phòng ban này.\n\nHãy chuyển các tài khoản sang phòng ban khác trước.`)
+      alert(`Không thể xóa "${d.name}": có ${d.userCount} tài khoản đang thuộc đơn vị này.\n\nHãy chuyển các tài khoản sang đơn vị khác trước.`)
       return
     }
-    if (!window.confirm(`Xóa phòng ban "${d.name}"?\n\nHành động này không thể hoàn tác.`)) return
+    if (!window.confirm(`Xóa đơn vị "${d.name}"?\n\nHành động này không thể hoàn tác.`)) return
 
     setDeletingId(d.id)
     startTransition(async () => {
@@ -196,8 +220,8 @@ export default function DepartmentsClient({ initialDepartments }: { initialDepar
         <div className="da-card">
           <Building2 size={16} className="da-card-icon" />
           <div>
-            <span className="da-card-val">{departments.length}</span>
-            <span className="da-card-lbl">Phòng ban</span>
+            <span className="da-card-val">{activeDepartments.length}</span>
+            <span className="da-card-lbl">Đơn vị đang hoạt động</span>
           </div>
         </div>
         <div className="da-card da-card--blue">
@@ -210,7 +234,7 @@ export default function DepartmentsClient({ initialDepartments }: { initialDepar
         <div className="da-card da-card--muted">
           <div className="da-card-stat-wrap">
             <span className="da-card-val">
-              {departments.filter(d => !d.code).length}
+              {activeDepartments.filter(d => !d.code).length}
             </span>
             <span className="da-card-lbl">Chưa có mã</span>
           </div>
@@ -226,7 +250,7 @@ export default function DepartmentsClient({ initialDepartments }: { initialDepar
           <span className="da-region-dot da-region-dot--north" />
           <div className="da-region-info">
             <span className="da-region-name">Miền Bắc</span>
-            <span className="da-region-sub">{regionCounts.north} phòng ban</span>
+            <span className="da-region-sub">{regionCounts.north} đơn vị</span>
           </div>
           <span className="da-region-total da-region-total--north">{regionCounts.north}</span>
         </button>
@@ -237,7 +261,7 @@ export default function DepartmentsClient({ initialDepartments }: { initialDepar
           <span className="da-region-dot da-region-dot--south" />
           <div className="da-region-info">
             <span className="da-region-name">Miền Nam</span>
-            <span className="da-region-sub">{regionCounts.south} phòng ban</span>
+            <span className="da-region-sub">{regionCounts.south} đơn vị</span>
           </div>
           <span className="da-region-total da-region-total--south">{regionCounts.south}</span>
         </button>
@@ -259,21 +283,27 @@ export default function DepartmentsClient({ initialDepartments }: { initialDepar
             </button>
           )}
         </div>
+        {retiredCount > 0 && (
+          <label className="da-retired-toggle">
+            <input type="checkbox" checked={showRetired} onChange={e => setShowRetired(e.target.checked)} />
+            Hiện đơn vị ngừng hoạt động ({retiredCount})
+          </label>
+        )}
         <button className="da-btn da-btn--primary" onClick={() => setModal({ mode: 'add', dept: null })}>
           <Plus size={13} />
-          Thêm phòng ban
+          Thêm đơn vị
         </button>
       </div>
 
       {/* ── Grid ── */}
       {filtered.length === 0 ? (
         <div className="da-empty">
-          {search || regionFilter !== 'all' ? 'Không tìm thấy phòng ban phù hợp.' : 'Chưa có phòng ban nào.'}
+          {search || regionFilter !== 'all' ? 'Không tìm thấy đơn vị phù hợp.' : 'Chưa có đơn vị nào.'}
         </div>
       ) : (
         <div className="da-grid">
           {filtered.map((d, i) => (
-            <div key={d.id} className="da-card-dept" style={{ animationDelay: `${i * 25}ms` }}>
+            <div key={d.id} className={`da-card-dept${d.is_active ? '' : ' da-card-dept--retired'}`} style={{ animationDelay: `${i * 25}ms` }}>
               <div className="da-dept-top">
                 <div className="da-dept-icon-wrap">
                   <Building2 size={16} className="da-dept-icon" />
@@ -299,6 +329,7 @@ export default function DepartmentsClient({ initialDepartments }: { initialDepar
 
               <div className="da-dept-body">
                 <span className="da-dept-name">{d.name}</span>
+                {!d.is_active && <span className="da-retired-badge">Ngừng hoạt động</span>}
                 {d.code
                   ? <span className="da-dept-code">{d.code}</span>
                   : <span className="da-dept-code da-dept-code--empty">Chưa có mã</span>}
@@ -317,7 +348,7 @@ export default function DepartmentsClient({ initialDepartments }: { initialDepar
       )}
 
       {filtered.length > 0 && (search || regionFilter !== 'all') && (
-        <p className="da-count">Hiển thị {filtered.length} / {departments.length} phòng ban</p>
+        <p className="da-count">Hiển thị {filtered.length} / {departments.length} đơn vị</p>
       )}
 
       <style>{`
@@ -326,6 +357,21 @@ export default function DepartmentsClient({ initialDepartments }: { initialDepar
           font-family: var(--font-sans), sans-serif;
           animation: daFade 0.3s ease both;
         }
+        .da-card-dept--retired { opacity: 0.5; }
+        .da-retired-badge {
+          align-self: flex-start; font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 6px;
+          color: #f87171; background: rgba(248,113,113,0.1); border: 1px solid rgba(248,113,113,0.25);
+        }
+        .da-retired-toggle {
+          display: inline-flex; align-items: center; gap: 6px; font-size: 12px; margin-left: auto;
+          color: rgba(255,255,255,0.55); cursor: pointer; user-select: none;
+        }
+        [data-theme="light"] .da-retired-toggle { color: rgba(0,0,0,0.6); }
+        .dm-check {
+          display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.45;
+          color: rgba(255,255,255,0.7); cursor: pointer;
+        }
+        [data-theme="light"] .dm-check { color: rgba(0,0,0,0.7); }
         @keyframes daFade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 
         /* ── Stat cards ── */

@@ -40,8 +40,8 @@ function labelDept(dept: DepartmentRow | undefined, fallback: string) {
 
 export async function getEvaluationCompletion(periodId: string) {
   const [departments, leaders, matrix, evaluations] = await Promise.all([
-    sql<DepartmentRow[]>`select id, name, code, region from departments`,
-    sql<LeaderRow[]>`select id, name, region from users where role = 'leadership'`,
+    sql<DepartmentRow[]>`select id, name, code, region from departments where is_active`,
+    sql<LeaderRow[]>`select id, name, region from users where role = 'leadership' and is_active`,
     sql<MatrixRow[]>`select evaluator_id, target_id from evaluation_matrix where period_id = ${periodId}`,
     sql<EvaluationRow[]>`select evaluator_id, target_id, status from evaluations where period_id = ${periodId}`,
   ])

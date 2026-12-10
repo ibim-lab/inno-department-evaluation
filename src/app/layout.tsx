@@ -11,8 +11,8 @@ const beVietnamPro = Be_Vietnam_Pro({
 })
 
 export const metadata: Metadata = {
-  title: 'INNO — Đánh giá Phòng ban',
-  description: 'Hệ thống đánh giá nội bộ phòng ban INNO',
+  title: 'INNO — Đánh giá Đơn vị',
+  description: 'Hệ thống đánh giá nội bộ đơn vị INNO',
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
 import { sql } from '@/lib/db'
 import { completionErrorMessage, getEvaluationCompletion } from '@/lib/evaluation-completion'
+import { activeDepartments, activeLeaders } from '@/lib/org'
 
 const DEFAULT_REGION = 'Miền Bắc'
 
@@ -54,13 +55,14 @@ export async function GET(req: Request) {
     sql<({ id: string; input_type: string; weight: unknown; region: string | null } & Row)[]>`
       select * from criteria where period_id = ${periodId} order by display_order
     `,
-    sql<{ id: string; name: string; code: string | null; region: string | null }[]>`select * from departments order by name`,
+    // Export runs before closing, so the period uses the current structure.
+    activeDepartments(),
     sql<{ target_id: string }[]>`select * from evaluation_matrix where period_id = ${periodId}`,
     sql<{ id: string; status: string; target_id: string }[]>`select * from evaluations where period_id = ${periodId}`,
     sql<({ dept_id: string; criteria_id: string; raw_score: unknown } & Row)[]>`
       select * from auto_scores where period_id = ${periodId}
     `,
-    sql<{ id: string; region: string | null }[]>`select id, region from users where role = 'leadership'`,
+    activeLeaders(),
   ])
 
   if (!period) return NextResponse.json({ error: 'Period not found' }, { status: 404 })

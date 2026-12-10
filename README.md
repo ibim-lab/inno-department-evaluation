@@ -152,8 +152,26 @@ Create the schema on an empty database:
 psql "$DATABASE_URL" -f db/schema.sql
 ```
 
-`db/schema.sql` is the current schema (generated from the last Supabase backup).
-New schema changes should be added as SQL files and applied with `psql`.
+`db/schema.sql` is the schema generated from the last Supabase backup. Later
+changes live in `db/migrations/` and are applied in file-name order with `psql`:
+
+```bash
+for f in db/migrations/*.sql; do psql "$DATABASE_URL" -f "$f"; done
+```
+
+### Organisation changes (đơn vị ngừng hoạt động)
+
+From Q3/2026 the company is evaluated by *trung tâm* instead of the old
+*phòng ban*. Units and accounts are never deleted when the structure changes:
+every score table references `departments` with `ON DELETE CASCADE`, so a
+delete would wipe that unit's history. Instead:
+
+- `departments.is_active = false` retires a unit. Running periods, the matrix,
+  the evaluation form and the close-period check use active units only; a closed
+  period shows the units that took part in it.
+- `users.is_active = false` locks an account (no OTP, session ends within a minute).
+- `converted_scores` holds earlier quarters' scores converted to the new units.
+  The yearly ranking uses them; quarterly results keep the real scores.
 
 ### Run
 

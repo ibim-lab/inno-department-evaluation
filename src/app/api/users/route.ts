@@ -9,6 +9,7 @@ type UserRow = {
   role: string
   department_id: string | null
   region: string | null
+  is_active: boolean
   departments: { id: string; name: string; code: string | null } | null
 }
 
@@ -21,7 +22,7 @@ function adminOnly(user: Awaited<ReturnType<typeof getAuthUser>>) {
 function selectUsers(where: ReturnType<typeof sql>) {
   return sql<UserRow[]>`
     select
-      u.id, u.name, u.email, u.role, u.department_id, u.region,
+      u.id, u.name, u.email, u.role, u.department_id, u.region, u.is_active,
       case when d.id is null then null
            else json_build_object('id', d.id, 'name', d.name, 'code', d.code)
       end as departments
@@ -73,14 +74,18 @@ export async function PUT(req: Request) {
   if (adminOnly(user)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const body = await req.json()
-  const { id, name, email, role, department_id, region } = body
+  const { id, name, email, role, department_id, region, is_active } = body
   if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 })
+  if (is_active === false && user!.id === id) {
+    return NextResponse.json({ error: 'Không thể khóa tài khoản đang đăng nhập' }, { status: 400 })
+  }
 
   try {
     const [updated] = await sql<{ id: string }[]>`
       update users
       set name = ${name}, email = ${email}, role = ${role},
-          department_id = ${department_id || null}, region = ${region || 'Miền Bắc'}
+          department_id = ${department_id || null}, region = ${region || 'Miền Bắc'},
+          is_active = ${typeof is_active === 'boolean' ? is_active : sql`is_active`}
       where id = ${id}
       returning id
     `

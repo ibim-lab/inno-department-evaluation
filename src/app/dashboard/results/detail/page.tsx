@@ -77,7 +77,12 @@ export default async function ResultsDetailPage({
     sql<{ dept_id: string; criteria_id: string; raw_score: number | null }[]>`
       select dept_id, criteria_id, raw_score from auto_scores where period_id = ${period.id}
     `,
-    sql<{ id: string; name: string }[]>`select id, name from users where role = 'leadership'`,
+    // Any user who evaluated in this period as a person (a leader at the time),
+    // even if their account has since moved to a unit.
+    sql<{ id: string; name: string }[]>`
+      select u.id, u.name from users u
+      where exists (select 1 from evaluations e where e.period_id = ${period.id} and e.evaluator_id = u.id)
+    `,
   ])
 
   const criteria: CriterionInfo[] = criteriaResult.map(c => ({

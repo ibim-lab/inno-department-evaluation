@@ -107,7 +107,7 @@ export async function PATCH(req: Request) {
 
     // Fetch names for notifications
     const depts = await fetchDepts([reporter_id, evaluator_id].filter(Boolean))
-    const deptName = (id: string) => depts.find(d => d.id === id)?.name ?? 'Phòng ban'
+    const deptName = (id: string) => depts.find(d => d.id === id)?.name ?? 'Đơn vị'
 
     if (reporter_id) {
       await notify('report_resolved', reporter_id, { action: 'approve', role: 'reporter', source: 'evaluator', reporter_dept_name: deptName(reporter_id), evaluator_dept_name: deptName(evaluator_id) })
@@ -118,7 +118,7 @@ export async function PATCH(req: Request) {
     await notify('report_submitted', null, { ...nd, escalated: 'true' })
 
     const depts = await fetchDepts([reporter_id, evaluator_id].filter(Boolean) as string[])
-    const deptNameR = (id: string) => depts.find(d => d.id === id)?.name ?? 'Phòng ban'
+    const deptNameR = (id: string) => depts.find(d => d.id === id)?.name ?? 'Đơn vị'
 
     if (reporter_id) {
       await notify('report_resolved', reporter_id, { action: 'reject', role: 'reporter', source: 'evaluator', reporter_dept_name: deptNameR(reporter_id), evaluator_dept_name: deptNameR(evaluator_id) })
@@ -167,10 +167,10 @@ export async function DELETE(req: Request) {
   const depts = await fetchDepts([reporter_id, evaluator_id].filter(Boolean) as string[])
 
   const deptName = (id: string | undefined) =>
-    depts.find(d => d.id === id)?.name ?? 'Phòng ban'
+    depts.find(d => d.id === id)?.name ?? 'Đơn vị'
 
   const reporterName  = deptName(reporter_id)
-  const evaluatorName = deptName(evaluator_id) ?? notifData.evaluator_dept_name ?? 'Phòng ban'
+  const evaluatorName = deptName(evaluator_id) ?? notifData.evaluator_dept_name ?? 'Đơn vị'
 
   // Notify reporter
   if (reporter_id) {

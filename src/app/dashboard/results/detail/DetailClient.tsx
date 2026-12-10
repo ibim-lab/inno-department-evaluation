@@ -232,7 +232,7 @@ export default function DetailClient({ periodLabel, criteria, targets, role, myR
           </div>
 
           {target.evaluators.length === 0 ? (
-            <div className="dt-empty">Chưa có đánh giá nào từ các phòng ban.</div>
+            <div className="dt-empty">Chưa có đánh giá nào từ các đơn vị.</div>
           ) : isDept ? (
             /* Simplified view for department users — average score only */
             <div className="dt-dept-result">

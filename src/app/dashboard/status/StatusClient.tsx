@@ -162,8 +162,8 @@ function buildArchiveHTML(data: ArchiveData, pLabel: string): string {
       ['STT', 'Mã', 'Tên tiêu chí', 'Hệ số', 'Loại', 'Nguồn tự động'],
       data.criteria.map((c, i) => [i + 1, c.code ?? '', c.name, c.weight, c.input_type, c.auto_source ?? ''])
     ),
-    tableSection('phong-ban', '3. Phòng ban',
-      ['STT', 'Mã', 'Tên phòng ban'],
+    tableSection('phong-ban', '3. Đơn vị',
+      ['STT', 'Mã', 'Tên đơn vị'],
       data.departments.map((d, i) => [i + 1, d.code ?? '', d.name])
     ),
     tableSection('ma-tran', '4. Ma trận đánh giá',
@@ -186,7 +186,7 @@ function buildArchiveHTML(data: ArchiveData, pLabel: string): string {
       ])
     ),
     tableSection('diem-tu-dong', '7. Điểm tự động',
-      ['Phòng ban', 'Tiêu chí', 'Nguồn', 'Điểm thô'],
+      ['Đơn vị', 'Tiêu chí', 'Nguồn', 'Điểm thô'],
       data.autoScores.map(s => [
         deptMap.get(s.dept_id as string) ?? s.dept_id,
         criteriaMap.get(s.criteria_id as string) ?? s.criteria_id,
@@ -194,7 +194,7 @@ function buildArchiveHTML(data: ArchiveData, pLabel: string): string {
       ])
     ),
     tableSection('ket-qua', '8. Kết quả xếp hạng',
-      ['Hạng', 'Mã phòng', 'Tên phòng ban', 'Điểm TB', 'Số đánh giá', 'Tổng đánh giá viên'],
+      ['Hạng', 'Mã đơn vị', 'Tên đơn vị', 'Điểm TB', 'Số đánh giá', 'Tổng đánh giá viên'],
       data.results.map(r => [
         r.avgScore != null ? r.rank : '—', r.code ?? '', r.name,
         r.avgScore != null ? r.avgScore.toFixed(2) : '—', r.receivedCount, r.totalEvaluators,
@@ -228,11 +228,11 @@ tr:last-child td{border-bottom:none}
 </head>
 <body>
 <h1>Lưu trữ Kỳ Đánh giá — ${escH(pLabel)}</h1>
-<p class="meta">Xuất lúc ${escH(now)} · ${escH(String(data.criteria.length))} tiêu chí · ${escH(String(data.departments.length))} phòng ban · ${escH(String(data.totalSubmitted))} đánh giá đã nộp</p>
+<p class="meta">Xuất lúc ${escH(now)} · ${escH(String(data.criteria.length))} tiêu chí · ${escH(String(data.departments.length))} đơn vị · ${escH(String(data.totalSubmitted))} đánh giá đã nộp</p>
 <nav>
   <a href="#ky-danh-gia">Kỳ đánh giá</a>
   <a href="#tieu-chi">Tiêu chí</a>
-  <a href="#phong-ban">Phòng ban</a>
+  <a href="#phong-ban">Đơn vị</a>
   <a href="#ma-tran">Ma trận</a>
   <a href="#danh-gia">Đánh giá</a>
   <a href="#diem-danh-gia">Điểm đánh giá</a>
@@ -662,7 +662,7 @@ export default function StatusClient({
             <span className="st-pill-lbl">chưa bắt đầu</span>
           </div>
           <span className="st-pill-sep">·</span>
-          <span className="st-pill-note">{displayStats.length} phòng ban</span>
+          <span className="st-pill-note">{displayStats.length} đơn vị</span>
         </div>
       )}
 
@@ -671,7 +671,7 @@ export default function StatusClient({
         <table className="st-table">
           <thead>
             <tr>
-              <th className="st-th th-dept">Phòng ban</th>
+              <th className="st-th th-dept">Đơn vị</th>
               <th className="st-th th-status">Tình trạng</th>
               <th className="st-th th-done">Đã đánh giá</th>
               <th className="st-th th-pending">Chưa đánh giá</th>
@@ -815,13 +815,13 @@ export default function StatusClient({
         <div className="st-lr-section">
           <div className="st-lr-header">
             <span className="st-lr-title">Điểm trung bình theo tiêu chí</span>
-            <span className="st-lr-sub">{displayLeaderResults.length} phòng ban · {displayLeaderCriteria.length} tiêu chí</span>
+            <span className="st-lr-sub">{displayLeaderResults.length} đơn vị · {displayLeaderCriteria.length} tiêu chí</span>
           </div>
           <div className="st-lr-table-wrap">
             <table className="st-lr-table">
               <thead>
                 <tr>
-                  <th className="st-lr-th st-lr-th--dept">Phòng ban</th>
+                  <th className="st-lr-th st-lr-th--dept">Đơn vị</th>
                   {displayLeaderCriteria.map(c => (
                     <th key={c.id} className="st-lr-th st-lr-th--crit" title={c.name}>
                       {c.code ?? c.name}

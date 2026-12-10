@@ -31,7 +31,7 @@ const NAV = [
   { href: '/dashboard/status',         label: 'Tình trạng',         icon: Activity,           roles: ['super_admin','leadership','department'] },
   { href: '/dashboard/results',        label: 'Dashboard',          icon: BarChart2,          roles: ['super_admin','leadership','department'] },
   { href: '/dashboard/results/detail', label: 'Kết quả chi tiết',   icon: FileBarChart,       roles: ['super_admin'] },
-  { href: '/dashboard/departments',    label: 'Phòng ban',          icon: Building2,          roles: ['super_admin'] },
+  { href: '/dashboard/departments',    label: 'Đơn vị',          icon: Building2,          roles: ['super_admin'] },
   { href: '/dashboard/users',          label: 'Tài khoản',          icon: Users,              roles: ['super_admin'] },
   { href: '/dashboard/reports',        label: 'Báo cáo',            icon: Flag,               roles: ['super_admin'] },
   { href: '/dashboard/data-processing',label: 'Xử lí Dữ liệu',     icon: DatabaseZap,        roles: ['super_admin'] },
@@ -42,7 +42,7 @@ type Role = 'super_admin' | 'leadership' | 'department'
 const ROLE_LABELS: Record<Role, string> = {
   super_admin: 'Quản trị viên',
   leadership:  'Ban lãnh đạo',
-  department:  'Phòng ban',
+  department:  'Đơn vị',
 }
 
 const LOGO_URL = process.env.NEXT_PUBLIC_COMPANY_LOGO_URL ?? ''

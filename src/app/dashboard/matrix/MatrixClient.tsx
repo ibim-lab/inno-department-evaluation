@@ -481,7 +481,7 @@ export default function MatrixClient({
               </div>
               <div className="mx-guide-item">
                 <span className="mx-guide-num">2</span>
-                <div><strong>Hàng của bạn</strong> được tô đỏ. Nhấp vào ô trong hàng đó để <strong>chọn / bỏ chọn</strong> phòng ban bạn muốn đánh giá.</div>
+                <div><strong>Hàng của bạn</strong> được tô đỏ. Nhấp vào ô trong hàng đó để <strong>chọn / bỏ chọn</strong> đơn vị bạn muốn đánh giá.</div>
               </div>
               <div className="mx-guide-item">
                 <span className="mx-guide-num">3</span>
@@ -519,9 +519,9 @@ export default function MatrixClient({
         <div className="mx-hint">
           <span className="mx-hint-dept">{depts.find(d => d.id === myDeptId) ? deptLabel(depts.find(d => d.id === myDeptId)!) : ''}</span>
           {isLastDept ? (
-            <span className="mx-hint-text"> — phòng ban của bạn không thể chọn đánh giá. Bạn sẽ được các phòng ban khác chọn.</span>
+            <span className="mx-hint-text"> — đơn vị của bạn không thể chọn đánh giá. Bạn sẽ được các đơn vị khác chọn.</span>
           ) : (
-            <span className="mx-hint-text"> — tick chọn các phòng ban phía dưới bạn trong ma trận để đánh giá.</span>
+            <span className="mx-hint-text"> — tick chọn các đơn vị phía dưới bạn trong ma trận để đánh giá.</span>
           )}
         </div>
       )}
@@ -672,7 +672,7 @@ export default function MatrixClient({
                 <span className="mx-summary-title">Bạn đang đánh giá ({myEvaluating.length})</span>
                 <div className="mx-tag-list">
                   {myEvaluating.length === 0 ? (
-                    <span className="mx-tag-empty">Chưa chọn phòng ban nào</span>
+                    <span className="mx-tag-empty">Chưa chọn đơn vị nào</span>
                   ) : myEvaluating.map(e => {
                     const d = depts.find(d => d.id === e.target_id)
                     return d ? <span key={e.target_id} className="mx-tag mx-tag--active">{deptLabel(d)}</span> : null
@@ -681,10 +681,10 @@ export default function MatrixClient({
               </div>
             )}
             <div className="mx-summary-section">
-              <span className="mx-summary-title">Phòng ban chọn bạn ({chosenByOthers.length})</span>
+              <span className="mx-summary-title">Đơn vị chọn bạn ({chosenByOthers.length})</span>
               <div className="mx-tag-list">
                 {chosenByOthers.length === 0 ? (
-                  <span className="mx-tag-empty">Chưa có phòng ban nào chọn</span>
+                  <span className="mx-tag-empty">Chưa có đơn vị nào chọn</span>
                 ) : chosenByOthers.map(e => {
                   const d = depts.find(d => d.id === e.evaluator_id)
                   return d ? <span key={e.evaluator_id} className="mx-tag mx-tag--required">{deptLabel(d)}</span> : null
@@ -732,7 +732,7 @@ export default function MatrixClient({
             <table className="mx-commit-table">
               <thead>
                 <tr>
-                  <th className="mx-cth">Phòng ban</th>
+                  <th className="mx-cth">Đơn vị</th>
                   <th className="mx-cth mx-cth--center">Số phòng chọn</th>
                   <th className="mx-cth mx-cth--center">Tình trạng</th>
                 </tr>
@@ -778,7 +778,7 @@ export default function MatrixClient({
         <div className="mx-overlay" onClick={() => setReorderOpen(false)}>
           <div className="mx-modal" onClick={e => e.stopPropagation()}>
             <div className="mx-modal-header">
-              <span className="mx-modal-title">Sắp xếp thứ tự phòng ban</span>
+              <span className="mx-modal-title">Sắp xếp thứ tự đơn vị</span>
               <button className="mx-modal-close" onClick={() => setReorderOpen(false)}>
                 <X size={14} />
               </button>
@@ -828,7 +828,7 @@ export default function MatrixClient({
               </button>
             </div>
             <p className="mx-modal-hint mx-navwarn-body">
-              Lựa chọn ma trận đã được lưu tạm nhưng <strong>chưa xác nhận</strong>. Phòng ban khác sẽ chưa thấy cho đến khi bạn nhấn <strong>&quot;Xác nhận ma trận&quot;</strong>.
+              Lựa chọn ma trận đã được lưu tạm nhưng <strong>chưa xác nhận</strong>. Đơn vị khác sẽ chưa thấy cho đến khi bạn nhấn <strong>&quot;Xác nhận ma trận&quot;</strong>.
             </p>
             <div className="mx-modal-footer">
               <button

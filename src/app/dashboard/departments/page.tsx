@@ -8,10 +8,10 @@ export default async function DepartmentsPage() {
   if (!session || !['super_admin', 'leadership'].includes(session.user.role)) redirect('/dashboard')
 
   const [deptsData, userCounts] = await Promise.all([
-    sql<{ id: string; name: string; code: string | null; region: string | null }[]>`
-      select id, name, code, region from departments order by name
+    sql<{ id: string; name: string; code: string | null; region: string | null; is_active: boolean }[]>`
+      select id, name, code, region, is_active from departments order by name
     `,
-    sql<{ department_id: string }[]>`select department_id from users where department_id is not null`,
+    sql<{ department_id: string }[]>`select department_id from users where department_id is not null and is_active`,
   ])
 
   const countMap = new Map<string, number>()

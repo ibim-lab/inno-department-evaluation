@@ -2,6 +2,7 @@ import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
 import { cookies } from 'next/headers'
 import { sql } from '@/lib/db'
+import { departmentsForPeriod, leadersForPeriod } from '@/lib/org'
 import StatusClient from './StatusClient'
 import type { DeptStat, OverallStats, LeaderStat, LeaderCriterion, LeaderDeptResult, DeptCriterionScore } from './StatusClient'
 
@@ -38,18 +39,14 @@ export default async function StatusPage() {
   }
 
   const [depts, matrix, evals, rawLeaders] = await Promise.all([
-    sql<{ id: string; name: string; code: string | null; region: string | null }[]>`
-      select id, name, code, region from departments order by name
-    `,
+    departmentsForPeriod(period),
     sql<{ evaluator_id: string; target_id: string }[]>`
       select evaluator_id, target_id from evaluation_matrix where period_id = ${period.id}
     `,
     sql<{ evaluator_id: string; target_id: string; status: string }[]>`
       select evaluator_id, target_id, status from evaluations where period_id = ${period.id}
     `,
-    sql<{ id: string; name: string; region: string | null }[]>`
-      select id, name, region from users where role = 'leadership'
-    `,
+    leadersForPeriod(period),
   ])
 
   // Group leaders by region (for incomingTotal computation)
@@ -96,8 +93,8 @@ export default async function StatusPage() {
 
   const requiredTaskKeys = new Set(matrix.map(m => `${m.evaluator_id}:${m.target_id}`))
   for (const l of rawLeaders) {
-    const region = l.region ?? 'Miá»n Báº¯c'
-    for (const dept of depts.filter(d => (d.region ?? 'Miá»n Báº¯c') === region)) {
+    const region = l.region ?? 'Miền Bắc'
+    for (const dept of depts.filter(d => (d.region ?? 'Miền Bắc') === region)) {
       requiredTaskKeys.add(`${l.id}:${dept.id}`)
     }
   }
@@ -252,7 +249,8 @@ export default async function StatusPage() {
   let deptMaxScore = 0
   let deptCriteriaScores: DeptCriterionScore[] = []
   if (role === 'department' && myDeptId && period) {
-    const myDeptRegion = depts.find(d => d.id === myDeptId)?.region ?? 'Miền Bắc'
+    const [myDept] = await sql<{ region: string | null }[]>`select region from departments where id = ${myDeptId} limit 1`
+    const myDeptRegion = myDept?.region ?? 'Miền Bắc'
     const [criteriaRes, targetEvalsRes] = await Promise.all([
       sql<{ id: string; code: string | null; name: string; weight: number; input_type: string }[]>`
         select id, code, name, weight, input_type

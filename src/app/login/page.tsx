@@ -310,7 +310,7 @@ function LoginForm() {
           <div className="brand-body">
             <p className="brand-eyebrow">Hệ thống</p>
             <h1 className="brand-headline">
-              Đánh giá<br />Phòng ban
+              Đánh giá<br />Đơn vị
             </h1>
             <div className="brand-rule" aria-hidden="true" />
           </div>

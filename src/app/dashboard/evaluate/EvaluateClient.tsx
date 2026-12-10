@@ -514,7 +514,7 @@ export default function EvaluateClient({
 
         {canManageAll && !isLeader && filteredEvaluatorIds.length > 0 && (
           <div className="ev-field">
-            <span className="ev-field-label">Phòng ban đánh giá</span>
+            <span className="ev-field-label">Đơn vị đánh giá</span>
             <select
               className="ev-select"
               value={selectedEvaluatorId}
@@ -536,7 +536,7 @@ export default function EvaluateClient({
 
         <div className="ev-list">
           {assignments.length === 0 ? (
-            <span className="ev-list-empty">Không có phòng ban nào cần đánh giá</span>
+            <span className="ev-list-empty">Không có đơn vị nào cần đánh giá</span>
           ) : (
             assignments.map(a => {
               const ev = getEval(a.evaluator_id, a.target_id)
@@ -595,9 +595,9 @@ export default function EvaluateClient({
         {!selectedTargetId ? (
           <div className="ev-placeholder">
             <ChevronRight size={20} className="ev-ph-arrow" />
-            <span>Chọn một phòng ban bên trái để bắt đầu đánh giá</span>
+            <span>Chọn một đơn vị bên trái để bắt đầu đánh giá</span>
             <button className="ev-mobile-open-list" onClick={() => setMobileShowList(true)}>
-              <Menu size={14} /> Chọn phòng ban
+              <Menu size={14} /> Chọn đơn vị
             </button>
           </div>
         ) : (
@@ -737,7 +737,7 @@ export default function EvaluateClient({
                   title={
                     !isEditingMode ? 'Nhấn Chỉnh sửa để chỉnh lại'
                     : !allScored ? 'Nhập đầy đủ điểm (1–100) trước khi nộp'
-                    : notReadyAssignments.length > 0 ? `Còn ${notReadyAssignments.length} phòng ban chưa được lưu`
+                    : notReadyAssignments.length > 0 ? `Còn ${notReadyAssignments.length} đơn vị chưa được lưu`
                     : undefined
                   }
                 >
@@ -794,7 +794,7 @@ export default function EvaluateClient({
               <span className="ev-check-title">Chưa thể nộp đánh giá</span>
             </div>
             <p className="ev-check-desc">
-              Vui lòng lưu nháp tất cả các phòng ban trước khi nộp. Còn {pendingSubmitCheck.length} phòng ban chưa được lưu:
+              Vui lòng lưu nháp tất cả các đơn vị trước khi nộp. Còn {pendingSubmitCheck.length} đơn vị chưa được lưu:
             </p>
             <ul className="ev-check-list">
               {pendingSubmitCheck.map((name, i) => <li key={i}>{name}</li>)}

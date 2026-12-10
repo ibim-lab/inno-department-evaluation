@@ -189,7 +189,7 @@ export async function PUT(req: Request) {
   const periodLabel = `Quý ${data.quarter} · ${data.year}`
 
   const broadcastType =
-    prevStatus !== 'active' && newStatus === 'active' ? 'period_started'
+    prevStatus !== 'open' && newStatus === 'open' ? 'period_started'
     : prevStatus !== 'closed' && newStatus === 'closed' ? 'period_ended'
     : null
   if (broadcastType) {

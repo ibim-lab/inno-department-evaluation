@@ -51,7 +51,7 @@ export default function ReportsClient({ initialReports }: { initialReports: Repo
       <div className="rp-page-header">
         <div className="rp-page-title-wrap">
           <Flag size={18} className="rp-page-icon" />
-          <h1 className="rp-page-title">Báo cáo từ phòng ban</h1>
+          <h1 className="rp-page-title">Báo cáo từ đơn vị</h1>
         </div>
         <span className="rp-count-badge">{reports.length} báo cáo</span>
       </div>
@@ -60,7 +60,7 @@ export default function ReportsClient({ initialReports }: { initialReports: Repo
         <div className="rp-empty">
           <Inbox size={32} className="rp-empty-icon" />
           <span className="rp-empty-text">Không có báo cáo nào</span>
-          <span className="rp-empty-sub">Khi phòng ban gửi báo cáo về lựa chọn đánh giá, chúng sẽ hiện ở đây.</span>
+          <span className="rp-empty-sub">Khi đơn vị gửi báo cáo về lựa chọn đánh giá, chúng sẽ hiện ở đây.</span>
         </div>
       ) : (
         <div className="rp-list">

@@ -70,6 +70,13 @@ export async function POST(req: Request) {
   const [periodCheck] = await sql<{ status: string }[]>`
     select status from evaluation_periods where id = ${period_id} limit 1
   `
+  const [targetCheck] = await sql<{ is_active: boolean }[]>`
+    select is_active from departments where id = ${target_id} limit 1
+  `
+  if (!targetCheck?.is_active && periodCheck?.status !== 'closed') {
+    return NextResponse.json({ error: 'Đơn vị này đã ngừng hoạt động, không thể đánh giá.' }, { status: 403 })
+  }
+
   if (user.role === 'department') {
     const [assignment] = await sql<{ id: string }[]>`
       select id from evaluation_matrix
@@ -77,7 +84,7 @@ export async function POST(req: Request) {
       limit 1
     `
     if (!assignment) {
-      return NextResponse.json({ error: 'Phòng ban chỉ được đánh giá các nhóm trong ma trận đã phân công.' }, { status: 403 })
+      return NextResponse.json({ error: 'Đơn vị chỉ được đánh giá các nhóm trong ma trận đã phân công.' }, { status: 403 })
     }
   }
 

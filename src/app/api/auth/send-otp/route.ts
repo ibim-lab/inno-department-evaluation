@@ -22,8 +22,8 @@ export async function POST(req: Request) {
   // Run user lookup and rate-limit check in parallel
   const cooldownSince = new Date(Date.now() - 60_000).toISOString()
   const [[user], [recent]] = await Promise.all([
-    sql<{ id: string; name: string }[]>`
-      select id, name from users where email = ${email} limit 1
+    sql<{ id: string; name: string; is_active: boolean }[]>`
+      select id, name, is_active from users where email = ${email} limit 1
     `,
     sql<{ created_at: string }[]>`
       select created_at from otp_codes
@@ -34,6 +34,10 @@ export async function POST(req: Request) {
 
   if (!user) {
     return NextResponse.json({ error: 'Email này không có trong hệ thống.' }, { status: 404 })
+  }
+
+  if (!user.is_active) {
+    return NextResponse.json({ error: 'Tài khoản này đã bị khóa. Vui lòng liên hệ quản trị viên.' }, { status: 403 })
   }
 
   if (recent) {
@@ -82,7 +86,7 @@ export async function POST(req: Request) {
         <tr>
           <td style="background:#B30000;padding:24px 40px">
             <p style="margin:0;font-size:13px;font-weight:700;letter-spacing:0.2em;text-transform:uppercase;color:rgba(255,255,255,0.7)">INNO JSC</p>
-            <p style="margin:4px 0 0;font-size:18px;font-weight:700;color:#ffffff">Hệ thống Đánh giá Phòng ban</p>
+            <p style="margin:4px 0 0;font-size:18px;font-weight:700;color:#ffffff">Hệ thống Đánh giá Đơn vị</p>
           </td>
         </tr>
         <tr>
