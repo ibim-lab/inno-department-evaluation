@@ -2,7 +2,7 @@
 
 import { useState, useTransition, useMemo, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
-import { CheckCircle2, Clock, Circle, ChevronRight, ChevronLeft, Send, Pencil, Menu, Save, X as XIcon, AlertTriangle } from 'lucide-react'
+import { CheckCircle2, Clock, Circle, ChevronRight, ChevronLeft, Send, Pencil, Menu, X as XIcon, AlertTriangle } from 'lucide-react'
 
 export interface Criterion {
   id: string
@@ -162,19 +162,102 @@ export default function EvaluateClient({
   const [isEditingMode, setIsEditingMode] = useState(true)
   const [pendingSubmitCheck, setPendingSubmitCheck] = useState<string[] | null>(null)
   const [hasPendingChanges, setHasPendingChanges] = useState(false)
-  const [showNavWarning, setShowNavWarning] = useState(false)
-  const [pendingNavHref, setPendingNavHref] = useState<string | null>(null)
-  const pendingNavAfterSaveRef = useRef<string | null>(null)
 
-  // Warn on browser close/refresh when there are unsaved score changes
+  // ── Autosave machinery ──
+  // Every edit schedules a debounced draft save. Saves run strictly one after
+  // another (saveChainRef) so a slow draft save can never land after a submit.
+  type SaveJob = { evaluatorId: string; targetId: string; scores: ReturnType<typeof buildPayload> }
+  const AUTOSAVE_DELAY_MS = 600
+  const dirtyRef = useRef(false)                       // draftScores changed by the user since the last flush
+  const pendingJobRef = useRef<SaveJob | null>(null)   // latest unsaved snapshot
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve())
+  const inflightRef = useRef(0)
+  const failedRef = useRef(false)
+  // Latest typed values per evaluator:target, so switching back before the
+  // server round-trip finishes still shows what the user typed.
+  const draftCacheRef = useRef<Record<string, Record<string, DraftScore>>>({})
+  // Synchronous mirror of `evaluations` (state updates lag behind awaits).
+  const evalsRef = useRef<EvaluationRow[]>(initialEvaluations)
+
+  function upsertEval(ne: EvaluationRow) {
+    const prev = evalsRef.current
+    const idx = prev.findIndex(e => e.evaluator_id === ne.evaluator_id && e.target_id === ne.target_id)
+    const next = [...prev]
+    if (idx >= 0) next[idx] = ne; else next.push(ne)
+    evalsRef.current = next
+    setEvaluations(next)
+  }
+
+  function refreshSaveStatus() {
+    if (failedRef.current) { setSaveStatus('error'); setHasPendingChanges(true); return }
+    if (inflightRef.current > 0 || pendingJobRef.current) { setSaveStatus('saving'); setHasPendingChanges(true); return }
+    setSaveStatus('saved')
+    setHasPendingChanges(false)
+  }
+
+  async function postDraft(job: SaveJob) {
+    try {
+      const res = await fetch('/api/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          period_id: periodId,
+          evaluator_id: job.evaluatorId,
+          target_id: job.targetId,
+          scores: job.scores,
+          submit: false,
+        }),
+      })
+      if (!res.ok) throw new Error(String(res.status))
+      const { evaluation: ne } = await res.json() as { evaluation: EvaluationRow }
+      upsertEval(ne)
+      setScoresMap(prev => ({
+        ...prev,
+        [ne.id]: job.scores.map(s => ({ evaluation_id: ne.id, criteria_id: s.criteria_id, raw_score: s.raw_score, note: s.note })),
+      }))
+      failedRef.current = false
+    } catch {
+      failedRef.current = true
+      // Keep the snapshot so the next flush / retry sends it again
+      if (!pendingJobRef.current) pendingJobRef.current = job
+    }
+  }
+
+  /** Send any pending snapshot now; resolves once every queued save has finished. */
+  function flushAutosave(): Promise<void> {
+    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null }
+    dirtyRef.current = false
+    const job = pendingJobRef.current
+    pendingJobRef.current = null
+    if (!job) return saveChainRef.current
+    inflightRef.current++
+    setSaveStatus('saving')
+    saveChainRef.current = saveChainRef.current.then(async () => {
+      await postDraft(job)
+      inflightRef.current--
+      refreshSaveStatus()
+    })
+    return saveChainRef.current
+  }
+
+  // Warn on browser close/refresh while a save is still pending
   useEffect(() => {
     if (!hasPendingChanges) return
-    const handler = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    const handler = (e: BeforeUnloadEvent) => { flushAutosave(); e.preventDefault(); e.returnValue = '' }
     window.addEventListener('beforeunload', handler)
     return () => window.removeEventListener('beforeunload', handler)
-  }, [hasPendingChanges])
+  }, [hasPendingChanges]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Intercept in-app navigation links when there are unsaved changes
+  // Flush when the tab is hidden (mobile app switch, tab close)
+  useEffect(() => {
+    const handler = () => { if (document.visibilityState === 'hidden') flushAutosave() }
+    document.addEventListener('visibilitychange', handler)
+    return () => document.removeEventListener('visibilitychange', handler)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // In-app navigation while a save is pending: finish saving, then navigate
   useEffect(() => {
     if (!hasPendingChanges) return
     function handleLinkClick(e: MouseEvent) {
@@ -188,12 +271,13 @@ export default function EvaluateClient({
       } catch { return }
       e.preventDefault()
       e.stopPropagation()
-      setPendingNavHref(href)
-      setShowNavWarning(true)
+      flushAutosave().then(() => {
+        if (!failedRef.current) router.push(href)
+      })
     }
     document.addEventListener('click', handleLinkClick, true)
     return () => document.removeEventListener('click', handleLinkClick, true)
-  }, [hasPendingChanges])
+  }, [hasPendingChanges]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const evalByPair = useMemo(() => {
     const map: Record<string, EvaluationRow> = {}
@@ -211,6 +295,7 @@ export default function EvaluateClient({
   )
 
   function handleRegionChange(r: 'Miền Bắc' | 'Miền Nam') {
+    flushAutosave()
     const newFirst = evaluatorIds.find(id => {
       const dept = depts.find(d => d.id === id)
       return (dept?.region ?? 'Miền Bắc') === r
@@ -223,6 +308,8 @@ export default function EvaluateClient({
   }
 
   function buildDraftFromEval(evaluatorId: string, targetId: string): Record<string, DraftScore> {
+    const cached = draftCacheRef.current[`${evaluatorId}:${targetId}`]
+    if (cached) return { ...cached }
     const draft: Record<string, DraftScore> = {}
     displayCriteria.forEach(c => { draft[c.id] = { raw_score: '', note: '' } })
     const ev = getEval(evaluatorId, targetId)
@@ -248,10 +335,11 @@ export default function EvaluateClient({
   }
 
   function selectAssignment(targetId: string) {
+    // Save what was typed on the previous unit before switching
+    flushAutosave()
     setSelectedTargetId(targetId)
     setDraftScores(buildDraftFromEval(selectedEvaluatorId, targetId))
-    setSaveStatus('idle')
-    setHasPendingChanges(false)
+    if (!failedRef.current && inflightRef.current === 0) setSaveStatus('idle')
     const ev = getEval(selectedEvaluatorId, targetId)
     setIsEditingMode(ev?.status !== 'submitted')
     setMobileShowList(false)
@@ -268,11 +356,11 @@ export default function EvaluateClient({
         if (overMaxId === criteriaId) setOverMaxId(null)
       }
     }
+    dirtyRef.current = true
     setDraftScores(prev => ({
       ...prev,
       [criteriaId]: { ...prev[criteriaId], [field]: v },
     }))
-    if (saveStatus === 'saved') setSaveStatus('idle')
     setHasPendingChanges(true)
   }
 
@@ -280,6 +368,7 @@ export default function EvaluateClient({
     if (value === '') return
     const num = Number(value)
     if (!isNaN(num) && num < 1) {
+      dirtyRef.current = true
       setDraftScores(prev => ({
         ...prev,
         [criteriaId]: { ...prev[criteriaId], raw_score: '1' },
@@ -330,66 +419,20 @@ export default function EvaluateClient({
     }))
   }
 
-  function save(submit: boolean) {
+  // Debounced autosave: every user edit snapshots the form and saves it as a draft
+  useEffect(() => {
     if (!selectedTargetId || !selectedEvaluatorId) return
+    draftCacheRef.current[`${selectedEvaluatorId}:${selectedTargetId}`] = draftScores
+    if (!dirtyRef.current) return
+    pendingJobRef.current = { evaluatorId: selectedEvaluatorId, targetId: selectedTargetId, scores: buildPayload() }
     setSaveStatus('saving')
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(() => { timerRef.current = null; flushAutosave() }, AUTOSAVE_DELAY_MS)
+  }, [draftScores]) // eslint-disable-line react-hooks/exhaustive-deps
 
-    startTransition(async () => {
-      try {
-        const res = await fetch('/api/evaluate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            period_id: periodId,
-            evaluator_id: selectedEvaluatorId,
-            target_id: selectedTargetId,
-            scores: buildPayload(),
-            submit,
-          }),
-        })
-
-        if (!res.ok) {
-          setSaveStatus('error')
-          return
-        }
-
-        const data = await res.json()
-        const newEval = data.evaluation as EvaluationRow
-        const payload = buildPayload()
-
-        setEvaluations(prev => {
-          const idx = prev.findIndex(e => e.evaluator_id === newEval.evaluator_id && e.target_id === newEval.target_id)
-          if (idx >= 0) {
-            const updated = [...prev]
-            updated[idx] = newEval
-            return updated
-          }
-          return [...prev, newEval]
-        })
-
-        setScoresMap(prev => ({
-          ...prev,
-          [newEval.id]: payload.map(s => ({
-            evaluation_id: newEval.id,
-            criteria_id: s.criteria_id,
-            raw_score: s.raw_score,
-            note: s.note,
-          })),
-        }))
-
-        setSaveStatus('saved')
-        setHasPendingChanges(false)
-        if (submit) setIsEditingMode(false)
-        if (pendingNavAfterSaveRef.current) {
-          const href = pendingNavAfterSaveRef.current
-          pendingNavAfterSaveRef.current = null
-          router.push(href)
-        }
-      } catch {
-        setSaveStatus('error')
-        pendingNavAfterSaveRef.current = null
-      }
-    })
+  function retrySave() {
+    failedRef.current = false
+    flushAutosave()
   }
 
   function submitAll() {
@@ -398,6 +441,9 @@ export default function EvaluateClient({
 
     startTransition(async () => {
       try {
+        // Let queued autosaves finish first so none of them lands after the submit
+        await flushAutosave()
+
         // Submit current form first
         const currentPayload = buildPayload()
         const res = await fetch('/api/evaluate', {
@@ -413,26 +459,28 @@ export default function EvaluateClient({
         })
         if (!res.ok) { setSaveStatus('error'); return }
         const { evaluation: currentEval } = await res.json() as { evaluation: EvaluationRow }
-        setEvaluations(prev => {
-          const idx = prev.findIndex(e => e.evaluator_id === currentEval.evaluator_id && e.target_id === currentEval.target_id)
-          const next = [...prev]
-          if (idx >= 0) next[idx] = currentEval; else next.push(currentEval)
-          return next
-        })
+        upsertEval(currentEval)
         setScoresMap(prev => ({
           ...prev,
           [currentEval.id]: currentPayload.map(s => ({ evaluation_id: currentEval.id, criteria_id: s.criteria_id, raw_score: s.raw_score, note: s.note })),
         }))
 
         // Submit all other drafted evaluations
+        const findEval = (evaluatorId: string, targetId: string) =>
+          evalsRef.current.find(e => e.evaluator_id === evaluatorId && e.target_id === targetId) ?? null
         const otherDrafts = assignments
           .filter(a => a.target_id !== selectedTargetId)
-          .filter(a => getEval(a.evaluator_id, a.target_id)?.status === 'draft')
+          .filter(a => findEval(a.evaluator_id, a.target_id)?.status === 'draft')
 
         for (const a of otherDrafts) {
-          const ev = getEval(a.evaluator_id, a.target_id)!
+          const ev = findEval(a.evaluator_id, a.target_id)!
+          const cached = draftCacheRef.current[`${a.evaluator_id}:${a.target_id}`]
           const existingScores = scoresMap[ev.id] ?? []
           const payload = scoreableCriteria.map(c => {
+            if (cached) {
+              const v = cached[c.id]?.raw_score
+              return { criteria_id: c.id, raw_score: v ? parseFloat(v) : null, note: cached[c.id]?.note || null, weight: Number(c.weight) }
+            }
             const s = existingScores.find(es => es.criteria_id === c.id)
             return { criteria_id: c.id, raw_score: s?.raw_score ?? null, note: s?.note ?? null, weight: Number(c.weight) }
           })
@@ -443,14 +491,10 @@ export default function EvaluateClient({
           })
           if (!r.ok) { setSaveStatus('error'); return }
           const { evaluation: ne } = await r.json() as { evaluation: EvaluationRow }
-          setEvaluations(prev => {
-            const idx = prev.findIndex(e => e.evaluator_id === ne.evaluator_id && e.target_id === ne.target_id)
-            const next = [...prev]
-            if (idx >= 0) next[idx] = ne; else next.push(ne)
-            return next
-          })
+          upsertEval(ne)
         }
 
+        failedRef.current = false
         setSaveStatus('saved')
         setHasPendingChanges(false)
         setIsEditingMode(false)
@@ -519,6 +563,7 @@ export default function EvaluateClient({
               className="ev-select"
               value={selectedEvaluatorId}
               onChange={e => {
+                flushAutosave()
                 setSelectedEvaluatorId(e.target.value)
                 setSelectedTargetId(null)
                 setDraftScores({})
@@ -703,26 +748,23 @@ export default function EvaluateClient({
             {/* Actions */}
             {canEdit ? (
               <div className="ev-actions">
-                <span className={`ev-save-msg ${hasPendingChanges && saveStatus !== 'saving' ? 'ev-save-msg--pending' : saveStatus === 'saved' ? 'ev-save-msg--ok' : saveStatus === 'error' ? 'ev-save-msg--err' : ''}`}>
-                  {saveStatus === 'saving' && 'Đang lưu…'}
-                  {saveStatus === 'saved' && !hasPendingChanges && 'Đã lưu'}
-                  {saveStatus === 'error' && 'Lỗi — thử lại'}
-                  {hasPendingChanges && saveStatus !== 'saving' && saveStatus !== 'error' && 'Chưa lưu'}
-                </span>
+                {saveStatus === 'error' ? (
+                  <button className="ev-save-msg ev-save-msg--err ev-save-retry" onClick={retrySave}>
+                    Lỗi lưu — bấm để thử lại
+                  </button>
+                ) : (
+                  <span className={`ev-save-msg ${saveStatus === 'saving' ? 'ev-save-msg--pending' : saveStatus === 'saved' ? 'ev-save-msg--ok' : ''}`}>
+                    {saveStatus === 'saving' && 'Đang lưu…'}
+                    {saveStatus === 'saved' && 'Đã tự động lưu'}
+                    {saveStatus === 'idle' && isEditingMode && 'Điểm được lưu tự động khi nhập'}
+                  </span>
+                )}
                 <button
                   className="ev-btn ev-btn--ghost"
                   onClick={() => setIsEditingMode(true)}
                   disabled={isEditingMode || isPending}
                 >
                   <Pencil size={13} /> Chỉnh sửa
-                </button>
-                <button
-                  className="ev-btn ev-btn--draft"
-                  onClick={() => save(false)}
-                  disabled={isPending || !isEditingMode}
-                  title="Lưu bản nháp, chưa nộp chính thức"
-                >
-                  <Save size={13} /> Lưu
                 </button>
                 <button
                   className={`ev-btn ev-btn--primary${!isPending && allScored && isEditingMode && notReadyAssignments.length > 0 ? ' ev-btn--submit-blocked' : ''}`}
@@ -737,7 +779,7 @@ export default function EvaluateClient({
                   title={
                     !isEditingMode ? 'Nhấn Chỉnh sửa để chỉnh lại'
                     : !allScored ? 'Nhập đầy đủ điểm (1–100) trước khi nộp'
-                    : notReadyAssignments.length > 0 ? `Còn ${notReadyAssignments.length} đơn vị chưa được lưu`
+                    : notReadyAssignments.length > 0 ? `Còn ${notReadyAssignments.length} đơn vị chưa nhập điểm`
                     : undefined
                   }
                 >
@@ -754,37 +796,6 @@ export default function EvaluateClient({
         )}
       </div>
 
-      {/* ── Unsaved changes nav warning ── */}
-      {showNavWarning && (
-        <div className="ev-check-overlay" onClick={() => setShowNavWarning(false)}>
-          <div className="ev-check-modal" onClick={e => e.stopPropagation()}>
-            <div className="ev-check-header">
-              <AlertTriangle size={16} className="ev-check-icon" />
-              <span className="ev-check-title">Bạn có thay đổi chưa lưu</span>
-            </div>
-            <p className="ev-check-desc">
-              Điểm bạn vừa nhập chưa được lưu. Nhấn <strong>Lưu rồi rời</strong> để lưu trước khi chuyển trang.
-            </p>
-            <div className="ev-check-actions">
-              <button
-                className="ev-btn ev-btn--draft"
-                disabled={isPending}
-                onClick={() => {
-                  if (pendingNavHref) pendingNavAfterSaveRef.current = pendingNavHref
-                  setShowNavWarning(false)
-                  save(false)
-                }}
-              >
-                <Save size={13} /> Lưu rồi rời
-              </button>
-              <button className="ev-btn ev-btn--ghost" onClick={() => setShowNavWarning(false)}>
-                <XIcon size={13} /> Ở lại
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ── Incomplete assignments popup ── */}
       {pendingSubmitCheck && (
         <div className="ev-check-overlay" onClick={() => setPendingSubmitCheck(null)}>
@@ -794,7 +805,7 @@ export default function EvaluateClient({
               <span className="ev-check-title">Chưa thể nộp đánh giá</span>
             </div>
             <p className="ev-check-desc">
-              Vui lòng lưu nháp tất cả các đơn vị trước khi nộp. Còn {pendingSubmitCheck.length} đơn vị chưa được lưu:
+              Vui lòng nhập điểm cho tất cả các đơn vị trước khi nộp. Còn {pendingSubmitCheck.length} đơn vị chưa nhập:
             </p>
             <ul className="ev-check-list">
               {pendingSubmitCheck.map((name, i) => <li key={i}>{name}</li>)}
@@ -1180,6 +1191,7 @@ export default function EvaluateClient({
         }
         .ev-save-msg--ok { color: #4ade80; }
         .ev-save-msg--err { color: #f87171; }
+        .ev-save-retry { background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline; font-family: inherit; text-align: left; }
         .ev-save-msg--pending {
           color: rgba(251,191,36,0.9); font-style: normal; font-weight: 600;
           animation: evPulse 1.8s ease-in-out infinite;
