@@ -4,6 +4,14 @@ import { useState, useTransition, useEffect, useRef, useCallback } from "react";
 import { useSearchParams } from "next/navigation";
 import { setSelectedPeriod } from "@/app/actions/period";
 import {
+  QUARTER_CHOICES,
+  parseQuarterChoice,
+  periodLabel,
+  quarterChoiceValue,
+  quarterFilterOptions,
+  quarterText,
+} from "@/lib/period-label";
+import {
   Pencil,
   Check,
   X,
@@ -22,6 +30,7 @@ import {
 export interface Period {
   id: string;
   quarter: number;
+  quarter_end: number | null;
   year: number;
   start_date: string;
   end_date: string;
@@ -226,14 +235,14 @@ function PeriodBanner({
               <label className="bf-label">Số quý</label>
               <select
                 className="bf-input bf-select"
-                value={draft.quarter}
+                value={quarterChoiceValue(draft)}
                 onChange={(e) =>
-                  setDraft({ ...draft, quarter: +e.target.value })
+                  setDraft({ ...draft, ...parseQuarterChoice(e.target.value) })
                 }
               >
-                {[1, 2, 3, 4].map((q) => (
-                  <option key={q} value={q}>
-                    Quý {q}
+                {QUARTER_CHOICES.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {quarterText(c)}
                   </option>
                 ))}
               </select>
@@ -301,7 +310,7 @@ function PeriodBanner({
           </div>
         ) : current ? (
           <p className="banner-text">
-            Đánh giá <strong>Quý {current.quarter}</strong> năm{" "}
+            Đánh giá <strong>{quarterText(current)}</strong> năm{" "}
             <strong>{current.year}</strong> bắt đầu từ{" "}
             <strong>{fmt(current.start_date)}</strong> tới{" "}
             <strong>{fmt(current.end_date)}</strong> hiện{" "}
@@ -347,6 +356,7 @@ function PeriodBanner({
                   period ?? {
                     id: "",
                     quarter: 1,
+                    quarter_end: null,
                     year: new Date().getFullYear(),
                     start_date: "",
                     end_date: "",
@@ -1199,6 +1209,7 @@ function CreatePeriodModal({
   const curYear = new Date().getFullYear();
   const [form, setForm] = useState({
     quarter: 1,
+    quarter_end: null as number | null,
     year: curYear,
     start_date: "",
     end_date: "",
@@ -1261,12 +1272,14 @@ function CreatePeriodModal({
               </label>
               <select
                 className="mf-input"
-                value={form.quarter}
-                onChange={(e) => setForm({ ...form, quarter: +e.target.value })}
+                value={quarterChoiceValue(form)}
+                onChange={(e) =>
+                  setForm({ ...form, ...parseQuarterChoice(e.target.value) })
+                }
               >
-                {[1, 2, 3, 4].map((q) => (
-                  <option key={q} value={q}>
-                    Quý {q}
+                {QUARTER_CHOICES.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {quarterText(c)}
                   </option>
                 ))}
               </select>
@@ -1342,7 +1355,7 @@ function CreatePeriodModal({
                 >
                   {periods.map((p) => (
                     <option key={p.id} value={p.id}>
-                      Quý {p.quarter} · {p.year}
+                      {periodLabel(p)}
                     </option>
                   ))}
                 </select>
@@ -1653,16 +1666,11 @@ export default function CriteriaClient({
                       handleQuarterFilter(Number(e.target.value))
                     }
                   >
-                    {[1, 2, 3, 4].map((q) => {
-                      const exists = periods.some(
-                        (p) => p.year === yearFilter && p.quarter === q,
-                      );
-                      return (
-                        <option key={q} value={q} disabled={!exists}>
-                          Quý {q}
-                        </option>
-                      );
-                    })}
+                    {quarterFilterOptions(periods, yearFilter).map((o) => (
+                      <option key={o.value} value={o.value} disabled={!o.exists}>
+                        {o.label}
+                      </option>
+                    ))}
                   </select>
                   <ChevronDown size={12} className="cp-select-icon" />
                 </div>

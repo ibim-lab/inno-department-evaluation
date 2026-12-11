@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useMemo, useRef } from 'react'
+import { periodLabel as formatPeriodLabel, quarterFilterOptions } from '@/lib/period-label'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Suspense } from 'react'
 
@@ -121,7 +122,7 @@ function useConfetti(ref: React.RefObject<HTMLCanvasElement | null>) {
 
 const LOGO_URL = process.env.NEXT_PUBLIC_COMPANY_LOGO_URL ?? ''
 
-interface PeriodOption { id: string; quarter: number; year: number; status: string }
+interface PeriodOption { id: string; quarter: number; quarter_end?: number | null; year: number; status: string }
 interface DeptResult {
   id: string; name: string; code: string | null; region: string | null
   rank: number; avgScore: number | null
@@ -224,7 +225,7 @@ function PublicResultsPage() {
   const hasRegions = regions.length > 1
 
   const periodLabel = activePeriod
-    ? `Quý ${activePeriod.quarter} · ${activePeriod.year}`
+    ? formatPeriodLabel(activePeriod)
     : activeYear ? `Năm ${activeYear}` : '—'
 
   return (
@@ -258,10 +259,9 @@ function PublicResultsPage() {
               <div className="pr-select-wrap">
                 <select className="pr-select" value={activeQuarter ?? ''}
                   onChange={e => router.push(`/results?year=${activeYear}&quarter=${e.target.value}`)}>
-                  {[1,2,3,4].map(q => {
-                    const exists = quartersForYear.includes(q)
-                    return <option key={q} value={q} disabled={!exists}>Quý {q}</option>
-                  })}
+                  {quarterFilterOptions(periods, activeYear).map(o => (
+                    <option key={o.value} value={o.value} disabled={!o.exists}>{o.label}</option>
+                  ))}
                 </select>
                 <svg className="pr-select-icon" width="12" height="12" viewBox="0 0 12 12" fill="none">
                   <path d="M2 4l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>

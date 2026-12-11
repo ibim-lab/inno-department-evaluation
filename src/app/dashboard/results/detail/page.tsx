@@ -1,4 +1,5 @@
 import { auth } from '@/auth'
+import { periodLabel } from '@/lib/period-label'
 import { redirect } from 'next/navigation'
 import { sql } from '@/lib/db'
 import DetailClient from './DetailClient'
@@ -18,8 +19,8 @@ export default async function ResultsDetailPage({
   const myDeptId = session.user.departmentId ?? null
   const myUserId = session.user.id
 
-  const periods = await sql<{ id: string; quarter: number; year: number; status: string }[]>`
-    select id, quarter, year, status
+  const periods = await sql<{ id: string; quarter: number; quarter_end: number | null; year: number; status: string }[]>`
+    select id, quarter, quarter_end, year, status
     from evaluation_periods
     order by year desc, quarter desc
   `
@@ -157,12 +158,12 @@ export default async function ResultsDetailPage({
 
   return (
     <DetailClient
-      periodLabel={`Quý ${period.quarter} · ${period.year}`}
+      periodLabel={periodLabel(period)}
       criteria={criteria}
       targets={targets}
       role={role}
       myRegion={myRegion}
-      periods={periods.map(p => ({ id: p.id, quarter: p.quarter, year: p.year, status: p.status }))}
+      periods={periods.map(p => ({ id: p.id, quarter: p.quarter, quarter_end: p.quarter_end, year: p.year, status: p.status }))}
       activeYear={activeYear}
       activeQuarter={activeQuarter}
       years={years}

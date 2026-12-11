@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useTransition, useMemo, useRef, useEffect } from 'react'
+import { quarterFilterOptions } from '@/lib/period-label'
 import { useRouter } from 'next/navigation'
 import { Trash2, Info, GripVertical, ArrowUpDown, X, Check, Lock, Unlock, Send, Pencil, ChevronDown } from 'lucide-react'
 import { setSelectedPeriod } from '@/app/actions/period'
@@ -27,6 +28,7 @@ export interface CommitEntry {
 export interface PeriodOption {
   id: string
   quarter: number
+  quarter_end?: number | null
   year: number
 }
 
@@ -408,10 +410,9 @@ export default function MatrixClient({
                 </div>
                 <div className="mx-select-wrap">
                   <select className="mx-select" value={quarterFilter} onChange={e => handleQuarterFilter(Number(e.target.value))} disabled={isPeriodSwitching}>
-                    {[1,2,3,4].map(q => {
-                      const exists = periods.some(p => p.year === yearFilter && p.quarter === q)
-                      return <option key={q} value={q} disabled={!exists}>Quý {q}</option>
-                    })}
+                    {quarterFilterOptions(periods, yearFilter).map(o => (
+                      <option key={o.value} value={o.value} disabled={!o.exists}>{o.label}</option>
+                    ))}
                   </select>
                   <ChevronDown size={12} className="mx-select-icon" />
                 </div>

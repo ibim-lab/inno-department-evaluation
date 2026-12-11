@@ -1,4 +1,5 @@
 import { auth } from '@/auth'
+import { periodLabel as formatPeriodLabel } from '@/lib/period-label'
 import { sql } from '@/lib/db'
 import { getSelectedPeriod } from '@/lib/selected-period'
 import MatrixClient, { type Department, type MatrixEntry, type CommitEntry, type PeriodOption } from './MatrixClient'
@@ -9,8 +10,8 @@ export default async function MatrixPage() {
   const myDeptId = session?.user?.departmentId ?? null
   const myUserId = session?.user?.id ?? null
 
-  const allPeriods = await sql<{ id: string; quarter: number; year: number; matrix_locked: boolean | null; status: string }[]>`
-    select id, quarter, year, matrix_locked, status
+  const allPeriods = await sql<{ id: string; quarter: number; quarter_end: number | null; year: number; matrix_locked: boolean | null; status: string }[]>`
+    select id, quarter, quarter_end, year, matrix_locked, status
     from evaluation_periods
     order by year desc, quarter desc
   `
@@ -60,9 +61,9 @@ export default async function MatrixPage() {
     commits.push(...commitsData)
   }
 
-  const periodLabel = period ? `Quý ${period.quarter} · ${period.year}` : 'Chưa có kỳ'
+  const periodLabel = period ? formatPeriodLabel(period) : 'Chưa có kỳ'
 
-  const periods: PeriodOption[] = allPeriods.map(p => ({ id: p.id, quarter: p.quarter, year: p.year }))
+  const periods: PeriodOption[] = allPeriods.map(p => ({ id: p.id, quarter: p.quarter, quarter_end: p.quarter_end, year: p.year }))
 
   return (
     <MatrixClient

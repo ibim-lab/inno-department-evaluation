@@ -52,8 +52,8 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url)
 
   if (searchParams.get('periods') === 'true') {
-    const data = await sql<{ id: string; quarter: number; year: number; status: string }[]>`
-      select id, quarter, year, status
+    const data = await sql<{ id: string; quarter: number; quarter_end: number | null; year: number; status: string }[]>`
+      select id, quarter, quarter_end, year, status
       from evaluation_periods
       order by year desc, quarter desc
     `.catch(() => [])

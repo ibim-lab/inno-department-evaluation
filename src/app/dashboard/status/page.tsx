@@ -1,4 +1,5 @@
 import { auth } from '@/auth'
+import { periodLabel as formatPeriodLabel } from '@/lib/period-label'
 import { redirect } from 'next/navigation'
 import { cookies } from 'next/headers'
 import { sql } from '@/lib/db'
@@ -20,8 +21,8 @@ export default async function StatusPage() {
     myRegion = ldr?.region ?? 'Miền Bắc'
   }
 
-  const periods = await sql<{ id: string; quarter: number; year: number; status: string; end_date: string }[]>`
-    select id, quarter, year, status, end_date
+  const periods = await sql<{ id: string; quarter: number; quarter_end: number | null; year: number; status: string; end_date: string }[]>`
+    select id, quarter, quarter_end, year, status, end_date
     from evaluation_periods
     order by year desc, quarter desc
   `
@@ -307,11 +308,11 @@ export default async function StatusPage() {
 
   return (
     <StatusClient
-      periodLabel={`Quý ${period.quarter} · ${period.year}`}
+      periodLabel={formatPeriodLabel(period)}
       periodStatus={period.status}
       endDate={period.end_date}
       activePeriodId={period.id}
-      periods={periods.map(p => ({ id: p.id, quarter: p.quarter, year: p.year, status: p.status }))}
+      periods={periods.map(p => ({ id: p.id, quarter: p.quarter, quarter_end: p.quarter_end, year: p.year, status: p.status }))}
       stats={stats}
       overall={overall}
       canManageAll={canManageAll}

@@ -1,4 +1,5 @@
 import { auth } from '@/auth'
+import { periodLabel } from '@/lib/period-label'
 import { redirect } from 'next/navigation'
 import { sql } from '@/lib/db'
 import { getSelectedPeriod } from '@/lib/selected-period'
@@ -27,7 +28,7 @@ export default async function EvaluatePage() {
   if (period.status === 'closed') {
     return (
       <div className="period-status-msg">
-        Kỳ đánh giá Quý {period.quarter} · {period.year} đã kết thúc. Xem kết quả tại trang Kết quả.
+        Kỳ đánh giá {periodLabel(period)} đã kết thúc. Xem kết quả tại trang Kết quả.
       </div>
     )
   }
@@ -123,7 +124,7 @@ export default async function EvaluatePage() {
   return (
     <EvaluateClient
       periodId={period.id}
-      periodLabel={`Quý ${period.quarter} · ${period.year}`}
+      periodLabel={periodLabel(period)}
       periodStatus={period.status as 'draft' | 'open' | 'closed'}
       criteria={[...criteriaResult]}
       depts={depts}

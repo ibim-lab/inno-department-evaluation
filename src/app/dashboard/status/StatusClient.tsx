@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useMemo, useTransition } from 'react'
+import { periodLabel as formatPeriodLabel, quarterFilterOptions } from '@/lib/period-label'
 import { useRouter } from 'next/navigation'
 import { Lock, Archive, ChevronDown } from 'lucide-react'
 import { setSelectedPeriod } from '@/app/actions/period'
@@ -44,6 +45,7 @@ export interface LeaderStat {
 export interface PeriodOption {
   id: string
   quarter: number
+  quarter_end?: number | null
   year: number
   status: string
 }
@@ -377,7 +379,7 @@ export default function StatusClient({
       if (!res.ok) throw new Error('Không lấy được dữ liệu kỳ đánh giá')
       const data: ArchiveData = await res.json()
 
-      const pLabel = `Quý ${data.period.quarter} · ${data.period.year}`
+      const pLabel = formatPeriodLabel(data.period as { quarter: number; quarter_end: number | null; year: number })
       const slug = String(pLabel).replace(/[\s·]+/g, '_')
 
       const criteriaForExport: CriterionInfo[] = data.criteria.map(c => ({
@@ -463,12 +465,9 @@ export default function StatusClient({
                     onChange={e => handleStatusQuarterFilter(Number(e.target.value))}
                     disabled={isPeriodSwitching}
                   >
-                    {[1,2,3,4].map(q => {
-                      const exists = periods.some(p => p.year === yearFilter && p.quarter === q)
-                      return (
-                        <option key={q} value={q} disabled={!exists}>Quý {q}</option>
-                      )
-                    })}
+                    {quarterFilterOptions(periods, yearFilter).map(o => (
+                      <option key={o.value} value={o.value} disabled={!o.exists}>{o.label}</option>
+                    ))}
                   </select>
                   <ChevronDown size={12} className="st-select-icon" />
                 </div>

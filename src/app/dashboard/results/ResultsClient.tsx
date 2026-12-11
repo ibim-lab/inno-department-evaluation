@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useState, useMemo, useEffect, useRef } from "react";
+import { quarterCount, quarterFilterOptions, quarterText } from "@/lib/period-label";
 import { useRouter } from "next/navigation";
 import {
   ChevronDown,
@@ -44,6 +45,7 @@ export interface DeptResult {
 export interface PeriodOption {
   id: string;
   quarter: number;
+  quarter_end?: number | null;
   year: number;
   status: string;
 }
@@ -838,10 +840,12 @@ export default function ResultsClient({
   const unranked = displayResults.filter((r) => r.avgScore == null);
   const tableRows = [...ranked.filter((r) => r.rank > 3), ...unranked];
 
-  const quartersForYear = periods
-    .filter((p) => p.year === activeYear)
-    .map((p) => p.quarter)
-    .sort((a, b) => a - b);
+  const quartersForYear = quarterFilterOptions(periods, activeYear).filter(
+    (o) => o.exists,
+  );
+  const combinedPeriods = periods.filter(
+    (p) => p.year === activeYear && quarterCount(p) > 1,
+  );
 
   function handleYearChange(e: React.ChangeEvent<HTMLSelectElement>) {
     router.push(`/dashboard/results?year=${e.target.value}`);
@@ -930,9 +934,9 @@ export default function ResultsClient({
                   onChange={handleQuarterChange}
                 >
                   <option value="">Cả năm</option>
-                  {quartersForYear.map((q) => (
-                    <option key={q} value={q}>
-                      Quý {q}
+                  {quartersForYear.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
                     </option>
                   ))}
                 </select>
@@ -1002,6 +1006,13 @@ export default function ResultsClient({
             Xếp hạng theo cơ cấu đơn vị hiện tại. Các quý đánh giá theo cơ cấu
             cũ dùng điểm quy đổi: điểm của phòng ban cũ chia theo số người
             chuyển sang đơn vị mới.
+          </div>
+        )}
+        {activeQuarter === null && combinedPeriods.length > 0 && (
+          <div className="rs-converted-note">
+            Điểm cả năm là trung bình theo quý: kỳ{" "}
+            {combinedPeriods.map((p) => quarterText(p)).join(", ")} tính bằng{" "}
+            {combinedPeriods.map((p) => quarterCount(p)).join(", ")} quý.
           </div>
         )}
 

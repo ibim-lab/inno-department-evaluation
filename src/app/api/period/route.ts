@@ -2,6 +2,17 @@ import { NextResponse } from 'next/server'
 import { getAuthUser } from '@/lib/auth-helpers'
 import { sql, errorMessage } from '@/lib/db'
 import { completionErrorMessage, getEvaluationCompletion } from '@/lib/evaluation-completion'
+import { periodLabel } from '@/lib/period-label'
+
+// Readable messages for the period constraints (duplicate or overlapping quarters).
+function periodWriteError(err: unknown): string {
+  const code = (err as { code?: string })?.code
+  if (code === '23505' || code === '23P01') {
+    return 'Năm này đã có kỳ đánh giá trùng quý. Hãy chọn quý khác hoặc sửa kỳ đã có.'
+  }
+  if (code === '23514') return 'Khoảng quý không hợp lệ.'
+  return errorMessage(err)
+}
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url)
@@ -34,20 +45,21 @@ export async function POST(req: Request) {
   let data: { id: string } & Record<string, unknown>
   try {
     const newPeriod = {
-      quarter:    body.quarter,
-      year:       body.year,
-      start_date: body.start_date,
-      end_date:   body.end_date,
-      status:     body.status ?? 'draft',
-      created_by: user.id,
+      quarter:     body.quarter,
+      quarter_end: body.quarter_end ?? null,
+      year:        body.year,
+      start_date:  body.start_date,
+      end_date:    body.end_date,
+      status:      body.status ?? 'draft',
+      created_by:  user.id,
     }
     const rows = await sql`
-      insert into evaluation_periods ${sql(newPeriod, 'quarter', 'year', 'start_date', 'end_date', 'status', 'created_by')}
+      insert into evaluation_periods ${sql(newPeriod, 'quarter', 'quarter_end', 'year', 'start_date', 'end_date', 'status', 'created_by')}
       returning *
     `
     data = rows[0] as { id: string } & Record<string, unknown>
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+    return NextResponse.json({ error: periodWriteError(err) }, { status: 500 })
   }
 
   // Copy criteria from a previous period if requested (best effort)
@@ -180,13 +192,13 @@ export async function PUT(req: Request) {
     if (!rows[0]) return NextResponse.json({ error: 'Period not found' }, { status: 500 })
     data = rows[0]
   } catch (err) {
-    return NextResponse.json({ error: errorMessage(err) }, { status: 500 })
+    return NextResponse.json({ error: periodWriteError(err) }, { status: 500 })
   }
 
   // Fire broadcast notifications on status transitions
   const prevStatus = previous?.status
   const newStatus  = fields.status
-  const periodLabel = `Quý ${data.quarter} · ${data.year}`
+  const label = periodLabel(data as { quarter: number; quarter_end: number | null; year: number })
 
   const broadcastType =
     prevStatus !== 'open' && newStatus === 'open' ? 'period_started'
@@ -196,7 +208,7 @@ export async function PUT(req: Request) {
     try {
       await sql`
         insert into notifications (type, recipient_dept_id, data)
-        values (${broadcastType}, null, ${sql.json({ period_id: id, period_label: periodLabel })})
+        values (${broadcastType}, null, ${sql.json({ period_id: id, period_label: label })})
       `
     } catch (err) {
       console.error('[period] notification insert failed:', errorMessage(err))

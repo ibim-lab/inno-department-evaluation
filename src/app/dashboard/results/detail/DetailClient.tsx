@@ -1,11 +1,13 @@
 'use client'
 
 import { useState, useMemo, useEffect } from 'react'
+import { quarterFilterOptions } from '@/lib/period-label'
 import { useRouter } from 'next/navigation'
 
 export interface PeriodOption {
   id: string
   quarter: number
+  quarter_end?: number | null
   year: number
   status: string
 }
@@ -68,10 +70,7 @@ export default function DetailClient({ periodLabel, criteria, targets, role, myR
   const canManageAll = role === 'super_admin' || role === 'leadership'
   const router = useRouter()
 
-  const quartersForYear = periods
-    .filter(p => p.year === activeYear)
-    .map(p => p.quarter)
-    .sort((a, b) => a - b)
+  const quartersForYear = quarterFilterOptions(periods, activeYear ?? 0).filter(o => o.exists)
 
   function handleYearChange(e: React.ChangeEvent<HTMLSelectElement>) {
     const y = Number(e.target.value)
@@ -165,7 +164,7 @@ export default function DetailClient({ periodLabel, criteria, targets, role, myR
                 {years.map(y => <option key={y} value={y}>{y}</option>)}
               </select>
               <select className="dt-period-select" value={activeQuarter} onChange={handleQuarterChange}>
-                {quartersForYear.map(q => <option key={q} value={q}>Quý {q}</option>)}
+                {quartersForYear.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
             </div>
           )}

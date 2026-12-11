@@ -1,4 +1,5 @@
 import { auth } from '@/auth'
+import { periodLabel as formatPeriodLabel } from '@/lib/period-label'
 import { redirect } from 'next/navigation'
 import { sql } from '@/lib/db'
 import { getSelectedPeriod } from '@/lib/selected-period'
@@ -15,7 +16,7 @@ export default async function DataProcessingPage() {
 
   const departments = [...deptsData]
   const currentPeriodId = periodData?.id ?? null
-  const periodLabel = periodData ? `Quý ${periodData.quarter} · ${periodData.year}` : null
+  const periodLabel = periodData ? formatPeriodLabel(periodData) : null
 
   return (
     <DataProcessingClient

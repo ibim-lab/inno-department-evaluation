@@ -1,4 +1,5 @@
 import { auth } from '@/auth'
+import { periodLabel as formatPeriodLabel, quarterCount } from '@/lib/period-label'
 import { redirect } from 'next/navigation'
 import { sql } from '@/lib/db'
 import { activeDepartments, departmentsForPeriod, departmentsWithData, leadersForPeriod } from '@/lib/org'
@@ -77,8 +78,8 @@ export default async function ResultsPage({
     myRegion = ldr?.region ?? 'Miền Bắc'
   }
 
-  const periods = await sql<{ id: string; quarter: number; year: number; status: string }[]>`
-    select id, quarter, year, status
+  const periods = await sql<{ id: string; quarter: number; quarter_end: number | null; year: number; status: string }[]>`
+    select id, quarter, quarter_end, year, status
     from evaluation_periods
     order by year desc, quarter desc
   `
@@ -215,7 +216,7 @@ export default async function ResultsPage({
       }
     }
 
-    periodLabel  = `Quý ${period.quarter} · ${period.year}`
+    periodLabel  = formatPeriodLabel(period)
     periodStatus = period.status
 
   } else {
@@ -340,16 +341,19 @@ export default async function ResultsPage({
         periodDeptScore.set(yp.id, deptMap)
       }
 
-      // Average per-dept across periods that have data
+      // Average per-dept across periods that have data, weighted by the
+      // number of quarters each period covers (Quý 3+4 counts twice).
       results = depts.map(dept => {
-        const scores: number[] = []
+        let sum = 0
+        let quarters = 0
         for (const yp of yearPeriods) {
           const s = periodDeptScore.get(yp.id)?.get(dept.id)
-          if (s != null) scores.push(s)
+          if (s == null) continue
+          const w = quarterCount(yp)
+          sum += s * w
+          quarters += w
         }
-        const avgScore      = scores.length > 0
-          ? scores.reduce((a, b) => a + b) / scores.length
-          : null
+        const avgScore      = quarters > 0 ? sum / quarters : null
         const receivedCount = yEvalsRes.filter(e => e.target_id === dept.id).length
         return {
           id: dept.id, name: dept.name, code: dept.code,
@@ -381,7 +385,7 @@ export default async function ResultsPage({
       activeYear={activeYear}
       activeQuarter={activeQuarter}
       years={years}
-      periods={periods.map(p => ({ id: p.id, quarter: p.quarter, year: p.year, status: p.status }))}
+      periods={periods.map(p => ({ id: p.id, quarter: p.quarter, quarter_end: p.quarter_end, year: p.year, status: p.status }))}
       results={results}
       criteria={criteria}
       maxScore={maxScore}
