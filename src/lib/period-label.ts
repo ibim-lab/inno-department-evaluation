@@ -18,9 +18,7 @@ export function quarterCount(p: QuarterSpan): number {
 
 /** "Quý 3" or "Quý 3+4". */
 export function quarterText(p: QuarterSpan): string {
-  const qs: number[] = []
-  for (let q = p.quarter; q <= lastQuarter(p); q++) qs.push(q)
-  return `Quý ${qs.join('+')}`
+  return `Quý ${quartersOf(p).join('+')}`
 }
 
 /** "Quý 3 · 2026" or "Quý 3+4 · 2026". */
@@ -28,23 +26,21 @@ export function periodLabel(p: QuarterSpan & { year: number }): string {
   return `${quarterText(p)} · ${p.year}`
 }
 
-/** Quarter choices offered when creating or editing a period. */
-export const QUARTER_CHOICES: { value: string; quarter: number; quarter_end: number | null }[] = [
-  { value: '1',   quarter: 1, quarter_end: null },
-  { value: '2',   quarter: 2, quarter_end: null },
-  { value: '3',   quarter: 3, quarter_end: null },
-  { value: '4',   quarter: 4, quarter_end: null },
-  { value: '1-2', quarter: 1, quarter_end: 2 },
-  { value: '3-4', quarter: 3, quarter_end: 4 },
-]
-
-export function quarterChoiceValue(p: QuarterSpan): string {
-  return p.quarter_end && p.quarter_end > p.quarter ? `${p.quarter}-${p.quarter_end}` : String(p.quarter)
+/** The quarters a period covers, e.g. [3, 4]. */
+export function quartersOf(p: QuarterSpan): number[] {
+  const qs: number[] = []
+  for (let q = p.quarter; q <= lastQuarter(p); q++) qs.push(q)
+  return qs
 }
 
-export function parseQuarterChoice(value: string): { quarter: number; quarter_end: number | null } {
-  const c = QUARTER_CHOICES.find(c => c.value === value)
-  return c ? { quarter: c.quarter, quarter_end: c.quarter_end } : { quarter: Number(value) || 1, quarter_end: null }
+/**
+ * Turns ticked quarters into a period range. Returns null unless they are
+ * consecutive (a period cannot skip a quarter).
+ */
+export function toQuarterRange(quarters: number[]): { quarter: number; quarter_end: number | null } | null {
+  const qs = [...new Set(quarters)].sort((a, b) => a - b)
+  if (qs.length === 0 || qs.some((q, i) => q !== qs[0] + i)) return null
+  return { quarter: qs[0], quarter_end: qs.length > 1 ? qs[qs.length - 1] : null }
 }
 
 /**

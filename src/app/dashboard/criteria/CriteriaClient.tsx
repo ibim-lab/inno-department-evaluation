@@ -4,12 +4,12 @@ import { useState, useTransition, useEffect, useRef, useCallback } from "react";
 import { useSearchParams } from "next/navigation";
 import { setSelectedPeriod } from "@/app/actions/period";
 import {
-  QUARTER_CHOICES,
-  parseQuarterChoice,
+  lastQuarter,
   periodLabel,
-  quarterChoiceValue,
   quarterFilterOptions,
   quarterText,
+  quartersOf,
+  toQuarterRange,
 } from "@/lib/period-label";
 import {
   Pencil,
@@ -185,18 +185,78 @@ const STATUS_COLOR: Record<Period["status"], string> = {
   closed: "rgba(255,255,255,0.3)",
 };
 
+/* ── Quarter Picker ────────────────────────────────── */
+const QUARTER_RANGE_ERROR =
+  "Chỉ gộp được các quý liền nhau (ví dụ Quý 3 và Quý 4).";
+
+/** Quarters of `year` already used by other periods. */
+function takenQuarters(periods: Period[], year: number, exceptId?: string) {
+  const taken = new Set<number>();
+  for (const p of periods) {
+    if (p.year !== year || p.id === exceptId) continue;
+    for (let q = p.quarter; q <= lastQuarter(p); q++) taken.add(q);
+  }
+  return taken;
+}
+
+function QuarterPicker({
+  value,
+  onChange,
+  taken,
+  compact = false,
+}: {
+  value: number[];
+  onChange: (quarters: number[]) => void;
+  taken: Set<number>;
+  compact?: boolean;
+}) {
+  return (
+    <div className={`qp-group${compact ? " qp-group--compact" : ""}`}>
+      {[1, 2, 3, 4].map((q) => {
+        const checked = value.includes(q);
+        const disabled = taken.has(q) && !checked;
+        return (
+          <label
+            key={q}
+            className={`qp-item${checked ? " qp-item--checked" : ""}${disabled ? " qp-item--disabled" : ""}`}
+            title={disabled ? "Năm này đã có kỳ đánh giá cho quý này" : undefined}
+          >
+            <input
+              type="checkbox"
+              className="mf-checkbox"
+              checked={checked}
+              disabled={disabled}
+              onChange={(e) =>
+                onChange(
+                  e.target.checked
+                    ? [...value, q].sort((a, b) => a - b)
+                    : value.filter((x) => x !== q),
+                )
+              }
+            />
+            Quý {q}
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
 /* ── Period Banner ─────────────────────────────────── */
 function PeriodBanner({
   period,
+  periods,
   canEdit,
   onSave,
 }: {
   period: Period | null;
+  periods: Period[];
   canEdit: boolean;
   onSave: (p: Period) => Promise<string | null>;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Period | null>(period);
+  const [draftQuarters, setDraftQuarters] = useState<number[]>([]);
   const [isPending, startTransition] = useTransition();
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -210,8 +270,15 @@ function PeriodBanner({
 
   function handleSave() {
     if (!draft) return;
+    const range = toQuarterRange(draftQuarters);
+    if (!range) {
+      setSaveError(
+        draftQuarters.length === 0 ? "Hãy chọn ít nhất một quý." : QUARTER_RANGE_ERROR,
+      );
+      return;
+    }
     startTransition(async () => {
-      const err = await onSave(draft);
+      const err = await onSave({ ...draft, ...range });
       if (err) { setSaveError(err); return; }
       setSaveError(null);
       setEditing(false);
@@ -232,20 +299,13 @@ function PeriodBanner({
         {editing && draft ? (
           <div className="banner-form">
             <div className="bf-row">
-              <label className="bf-label">Số quý</label>
-              <select
-                className="bf-input bf-select"
-                value={quarterChoiceValue(draft)}
-                onChange={(e) =>
-                  setDraft({ ...draft, ...parseQuarterChoice(e.target.value) })
-                }
-              >
-                {QUARTER_CHOICES.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {quarterText(c)}
-                  </option>
-                ))}
-              </select>
+              <label className="bf-label">Quý</label>
+              <QuarterPicker
+                compact
+                value={draftQuarters}
+                onChange={setDraftQuarters}
+                taken={takenQuarters(periods, draft.year, draft.id)}
+              />
             </div>
             <div className="bf-row">
               <label className="bf-label">Năm</label>
@@ -352,17 +412,17 @@ function PeriodBanner({
             <button
               className="bact-btn bact-btn--edit"
               onClick={() => {
-                setDraft(
-                  period ?? {
-                    id: "",
-                    quarter: 1,
-                    quarter_end: null,
-                    year: new Date().getFullYear(),
-                    start_date: "",
-                    end_date: "",
-                    status: "draft",
-                  },
-                );
+                const start = period ?? {
+                  id: "",
+                  quarter: 1,
+                  quarter_end: null,
+                  year: new Date().getFullYear(),
+                  start_date: "",
+                  end_date: "",
+                  status: "draft" as const,
+                };
+                setDraft(start);
+                setDraftQuarters(quartersOf(start));
                 setEditing(true);
               }}
             >
@@ -1207,9 +1267,12 @@ function CreatePeriodModal({
   periods: Period[];
 }) {
   const curYear = new Date().getFullYear();
+  const [quarters, setQuarters] = useState<number[]>(() => {
+    const taken = takenQuarters(periods, curYear);
+    const free = [1, 2, 3, 4].find((q) => !taken.has(q));
+    return free ? [free] : [];
+  });
   const [form, setForm] = useState({
-    quarter: 1,
-    quarter_end: null as number | null,
     year: curYear,
     start_date: "",
     end_date: "",
@@ -1225,6 +1288,11 @@ function CreatePeriodModal({
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    const range = toQuarterRange(quarters);
+    if (!range) {
+      setErr(quarters.length === 0 ? "Hãy chọn ít nhất một quý." : QUARTER_RANGE_ERROR);
+      return;
+    }
     if (!form.start_date || !form.end_date) {
       setErr("Vui lòng chọn ngày bắt đầu và kết thúc.");
       return;
@@ -1235,6 +1303,7 @@ function CreatePeriodModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
+          ...range,
           ...(copyCriteria && copyFromId
             ? {
                 copy_criteria_from: copyFromId,
@@ -1268,24 +1337,6 @@ function CreatePeriodModal({
           <div className="cp-row">
             <div className="mf-field" style={{ flex: 1 }}>
               <label className="mf-label">
-                Quý <span className="mf-required">*</span>
-              </label>
-              <select
-                className="mf-input"
-                value={quarterChoiceValue(form)}
-                onChange={(e) =>
-                  setForm({ ...form, ...parseQuarterChoice(e.target.value) })
-                }
-              >
-                {QUARTER_CHOICES.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {quarterText(c)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="mf-field" style={{ flex: 1 }}>
-              <label className="mf-label">
                 Năm <span className="mf-required">*</span>
               </label>
               <input
@@ -1294,9 +1345,47 @@ function CreatePeriodModal({
                 min={2020}
                 max={2099}
                 value={form.year}
-                onChange={(e) => setForm({ ...form, year: +e.target.value })}
+                onChange={(e) => {
+                  const year = +e.target.value;
+                  const taken = takenQuarters(periods, year);
+                  setForm({ ...form, year });
+                  setQuarters((qs) => qs.filter((q) => !taken.has(q)));
+                }}
               />
             </div>
+            <div className="mf-field" style={{ flex: 1 }}>
+              <label className="mf-label">Tình trạng ban đầu</label>
+              <select
+                className="mf-input"
+                value={form.status}
+                onChange={(e) =>
+                  setForm({ ...form, status: e.target.value as Period["status"] })
+                }
+              >
+                <option value="draft">Sắp diễn ra</option>
+                <option value="open">Đang tiến hành</option>
+              </select>
+            </div>
+          </div>
+          <div className="mf-field">
+            <label className="mf-label">
+              Quý <span className="mf-required">*</span>
+            </label>
+            <QuarterPicker
+              value={quarters}
+              onChange={setQuarters}
+              taken={takenQuarters(periods, form.year)}
+            />
+            <span className="qp-hint">
+              {(() => {
+                const range = toQuarterRange(quarters);
+                if (quarters.length === 0) return "Chọn một quý, hoặc tích nhiều quý liền nhau để gộp thành một kỳ.";
+                if (!range) return QUARTER_RANGE_ERROR;
+                return range.quarter_end
+                  ? `Tạo một kỳ gộp: ${quarterText(range)} · ${form.year}. Điểm năm tính kỳ này bằng ${quarters.length} quý.`
+                  : `Tạo kỳ ${quarterText(range)} · ${form.year}.`;
+              })()}
+            </span>
           </div>
           <div className="cp-row">
             <div className="mf-field" style={{ flex: 1 }}>
@@ -1323,19 +1412,6 @@ function CreatePeriodModal({
                 onChange={(e) => setForm({ ...form, end_date: e.target.value })}
               />
             </div>
-          </div>
-          <div className="mf-field">
-            <label className="mf-label">Tình trạng ban đầu</label>
-            <select
-              className="mf-input"
-              value={form.status}
-              onChange={(e) =>
-                setForm({ ...form, status: e.target.value as Period["status"] })
-              }
-            >
-              <option value="draft">Sắp diễn ra</option>
-              <option value="open">Đang tiến hành</option>
-            </select>
           </div>
           {periods.length > 0 && (
             <div className="mf-field">
@@ -1739,6 +1815,7 @@ export default function CriteriaClient({
 
       <PeriodBanner
         period={period}
+        periods={periods}
         canEdit={canEdit}
         onSave={handlePeriodSave}
       />
@@ -2271,6 +2348,23 @@ export default function CriteriaClient({
 
         /* ── Create period form row ── */
         .cp-row { display: flex; gap: 12px; }
+        .qp-group { display: flex; gap: 8px; flex-wrap: wrap; }
+        .qp-item {
+          flex: 1; min-width: 72px; display: flex; align-items: center; justify-content: center; gap: 7px;
+          padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.09);
+          background: rgba(255,255,255,0.05); font-size: 13px; color: rgba(255,255,255,0.75);
+          cursor: pointer; user-select: none; transition: border-color 0.15s, background 0.15s;
+        }
+        .qp-item:hover { border-color: rgba(179,0,0,0.4); }
+        .qp-item--checked { border-color: #B30000; background: rgba(179,0,0,0.14); color: #fff; }
+        .qp-item--disabled { opacity: 0.35; cursor: not-allowed; }
+        .qp-item--disabled:hover { border-color: rgba(255,255,255,0.09); }
+        .qp-group--compact { gap: 6px; }
+        .qp-group--compact .qp-item { flex: 0 0 auto; min-width: 0; padding: 5px 9px; border-radius: 6px; }
+        .qp-hint { font-size: 11.5px; color: rgba(255,255,255,0.4); }
+        [data-theme="light"] .qp-item { background: #f7f7f8; border-color: rgba(0,0,0,0.1); color: rgba(0,0,0,0.7); }
+        [data-theme="light"] .qp-item--checked { background: rgba(179,0,0,0.07); border-color: #B30000; color: #1a1a1a; }
+        [data-theme="light"] .qp-hint { color: rgba(0,0,0,0.45); }
 
         /* ── Root ── */
         .criteria-root { font-family: var(--font-sans), sans-serif; }
